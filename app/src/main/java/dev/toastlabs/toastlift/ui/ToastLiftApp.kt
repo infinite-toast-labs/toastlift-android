@@ -221,6 +221,8 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import dev.toastlabs.toastlift.config.AppFeatureConfig
+import dev.toastlabs.toastlift.config.FeatureFlagKey
+import dev.toastlabs.toastlift.config.FeatureFlagSection
 import dev.toastlabs.toastlift.data.ActiveSession
 import dev.toastlabs.toastlift.data.ActiveWorkoutBounty
 import dev.toastlabs.toastlift.data.AbandonedWorkoutSummary
@@ -1747,6 +1749,7 @@ fun ToastLiftApp(
                     onDismiss = viewModel::closeHistoryWorkout,
                     onViewReceipt = { viewModel.openHistoryReceipt(detail.id) },
                     onReuseWorkout = { mode -> viewModel.reuseHistoryWorkout(detail.id, mode) },
+                    onDeleteWorkout = { viewModel.deleteHistoryWorkout(detail.id) },
                     onShowExerciseDetail = viewModel::showExerciseDetail,
                     onOpenExerciseHistory = viewModel::openExerciseHistory,
                     onOpenExerciseVideos = viewModel::openExerciseVideos,
@@ -6387,6 +6390,7 @@ private class HistoryNavigationState(
     var bountyCardRarityName by mutableStateOf("All")
     var bountyCardFamilyName by mutableStateOf("All")
     var bountyCardScopeName by mutableStateOf("All")
+    var workoutsPageIndex by mutableStateOf(0)
     val weeklyMuscleTargetExpandedGroups: SnapshotStateMap<String, Boolean> = mutableStateMapOf()
 }
 
@@ -6417,6 +6421,7 @@ private fun HistoryScreen(
             tokenBalanceTrend = tokenBalanceTrend.takeIf { features.history.tokenSystem },
             weeklyMuscleTargets = weeklyMuscleTargets.takeIf { features.history.weeklyMuscleTargets },
             onOpenWorkout = onOpenWorkout,
+            onDeleteWorkout = onDeleteWorkout,
             onOpenLibraryMuscleTarget = onOpenLibraryMuscleTarget,
         )
         return
@@ -6424,6 +6429,17 @@ private fun HistoryScreen(
 
     var deleteTarget by remember { mutableStateOf<HistorySummary?>(null) }
     var shareTarget by remember { mutableStateOf<HistorySummary?>(null) }
+    val workoutPage = remember(history, navigationState.workoutsPageIndex) {
+        paginateHistoryWorkouts(
+            history = history,
+            requestedPageIndex = navigationState.workoutsPageIndex,
+        )
+    }
+    LaunchedEffect(workoutPage.pageIndex) {
+        if (navigationState.workoutsPageIndex != workoutPage.pageIndex) {
+            navigationState.workoutsPageIndex = workoutPage.pageIndex
+        }
+    }
     val dashboard = remember(history, historyWorkoutMetrics, profile, topExercise, topEquipment, strengthScore) {
         buildHistoryDashboardData(
             history = history,
@@ -6654,7 +6670,26 @@ private fun HistoryScreen(
                 }
             }
         } else {
-            buildHistoryDateSections(history).forEach { section ->
+            item(key = "history-workouts-header") {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp, start = 4.dp, end = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Workouts",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    Text(
+                        text = historyWorkoutsSummarySubtitle(workoutPage),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            buildHistoryDateSections(workoutPage.entries).forEach { section ->
                 item(key = "history-date-${section.dateKey}") {
                     HistoryDateSeparator(section.label)
                 }
@@ -6664,6 +6699,19 @@ private fun HistoryScreen(
                         onOpen = { onOpenWorkout(entry.id) },
                         onShare = { shareTarget = entry },
                         onDelete = { deleteTarget = entry },
+                    )
+                }
+            }
+            if (workoutPage.totalPages > 1) {
+                item(key = "history-workouts-pagination") {
+                    HistoryPaginationBar(
+                        page = workoutPage,
+                        onPrevious = {
+                            navigationState.workoutsPageIndex = (workoutPage.pageIndex - 1).coerceAtLeast(0)
+                        },
+                        onNext = {
+                            navigationState.workoutsPageIndex = (workoutPage.pageIndex + 1).coerceAtMost(workoutPage.totalPages - 1)
+                        },
                     )
                 }
             }
@@ -6724,8 +6772,21 @@ private fun MinimalHistoryScreen(
     tokenBalanceTrend: AdherenceCurrencyTrend?,
     weeklyMuscleTargets: WeeklyMuscleTargetSummary?,
     onOpenWorkout: (Long) -> Unit,
+    onDeleteWorkout: (Long) -> Unit,
     onOpenLibraryMuscleTarget: (String) -> Unit,
 ) {
+    var deleteTarget by remember { mutableStateOf<HistorySummary?>(null) }
+    val workoutPage = remember(history, navigationState.workoutsPageIndex) {
+        paginateHistoryWorkouts(
+            history = history,
+            requestedPageIndex = navigationState.workoutsPageIndex,
+        )
+    }
+    LaunchedEffect(workoutPage.pageIndex) {
+        if (navigationState.workoutsPageIndex != workoutPage.pageIndex) {
+            navigationState.workoutsPageIndex = workoutPage.pageIndex
+        }
+    }
     BackHandler(enabled = navigationState.destination != "dashboard") {
         navigationState.destination = "dashboard"
     }
@@ -6767,25 +6828,172 @@ private fun MinimalHistoryScreen(
         item(key = "production-workouts") {
             CompactSectionCard(
                 title = "Workouts",
-                subtitle = if (history.isEmpty()) "Your completed sessions will appear here." else "${history.size} logged session${if (history.size == 1) "" else "s"}",
+                subtitle = historyWorkoutsSummarySubtitle(workoutPage),
             ) {
-                if (history.isEmpty()) {
+                if (workoutPage.entries.isEmpty()) {
                     Text(
                         "Complete a generated workout to start building your training record.",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 } else {
-                    history.forEach { entry ->
-                        WorkoutListRow(
-                            title = entry.title,
-                            subtitle = entry.exerciseNames.joinToString(limit = 3),
-                            detail = "${formatMinutes(entry.durationSeconds)} • ${formatVolume(entry.totalVolume)}",
-                            actionLabel = "View",
-                            onAction = { onOpenWorkout(entry.id) },
+                    workoutPage.entries.forEachIndexed { index, entry ->
+                        MinimalHistoryWorkoutRow(
+                            entry = entry,
+                            onOpen = { onOpenWorkout(entry.id) },
+                            onDelete = { deleteTarget = entry },
+                        )
+                        if (index < workoutPage.entries.lastIndex) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
+                        }
+                    }
+                    if (workoutPage.totalPages > 1) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
+                        HistoryPaginationBar(
+                            page = workoutPage,
+                            onPrevious = {
+                                navigationState.workoutsPageIndex = (workoutPage.pageIndex - 1).coerceAtLeast(0)
+                            },
+                            onNext = {
+                                navigationState.workoutsPageIndex = (workoutPage.pageIndex + 1).coerceAtMost(workoutPage.totalPages - 1)
+                            },
                         )
                     }
                 }
             }
+        }
+    }
+
+    deleteTarget?.let { entry ->
+        ConfirmActionDialog(
+            title = "Delete workout?",
+            message = "This removes ${entry.title} from history.",
+            confirmLabel = "Delete",
+            onDismiss = { deleteTarget = null },
+            onConfirm = {
+                deleteTarget = null
+                onDeleteWorkout(entry.id)
+            },
+        )
+    }
+}
+
+@Composable
+private fun MinimalHistoryWorkoutRow(
+    entry: HistorySummary,
+    onOpen: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    val detail = "${formatHistoryEntryTime(entry)} • ${formatMinutes(entry.durationSeconds)} • ${formatVolume(entry.totalVolume)}"
+    val accent = accentForKey("${entry.title} $detail")
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpen)
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            LeadingBadge(label = entry.title.take(2).uppercase(), accent = accent)
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    entry.title,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    entry.exerciseNames.joinToString(limit = 3),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "View",
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .clickable(onClick = onOpen)
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+            )
+            Box {
+                IconButton(onClick = { menuExpanded = true }) {
+                    Text(
+                        "⋮",
+                        modifier = Modifier.semantics { contentDescription = "Workout actions" },
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                    DropdownMenuItem(
+                        text = { Text("View") },
+                        onClick = {
+                            menuExpanded = false
+                            onOpen()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                        onClick = {
+                            menuExpanded = false
+                            onDelete()
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HistoryPaginationBar(
+    page: HistoryWorkoutPage,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        OutlinedButton(
+            onClick = onPrevious,
+            enabled = page.hasPrevious,
+        ) {
+            Text("Previous")
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = "Page ${page.pageIndex + 1} of ${page.totalPages}",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = "${page.rangeStart}–${page.rangeEnd} of ${page.totalWorkouts}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        OutlinedButton(
+            onClick = onNext,
+            enabled = page.hasNext,
+        ) {
+            Text("Next")
         }
     }
 }
@@ -10346,6 +10554,21 @@ private fun ProfileScreen(
     debugSurfaceOverride: String? = null,
 ) {
     val context = LocalContext.current
+    var showDeveloperSettingsScreen by remember { mutableStateOf(false) }
+
+    if (showDeveloperSettingsScreen) {
+        BackHandler { showDeveloperSettingsScreen = false }
+        DeveloperSettingsScreen(
+            features = features,
+            defaultFeatures = viewModel.defaultFeatureConfig,
+            overrides = viewModel.featureFlagOverrides,
+            onToggleFlag = viewModel::setFeatureFlagOverride,
+            onResetAll = viewModel::resetFeatureFlagOverrides,
+            onBack = { showDeveloperSettingsScreen = false },
+        )
+        return
+    }
+
     ProfileEditor(
         title = "Profile",
         subtitle = "Settings are grouped into compact cards. Equipment configuration lives in bottom sheets.",
@@ -10384,12 +10607,76 @@ private fun ProfileScreen(
         onOpenPrivacyPolicy = {
             openExternalUrl(context, "https://www.toastlabs.dev/toastlift/privacy/")
         },
+        onOpenDeveloperSettings = { showDeveloperSettingsScreen = true },
+        activeFeatureOverrideCount = viewModel.featureFlagOverrides.size,
         showAppearanceSettings = true,
         showProgramSettings = features.global.workoutPrograms && features.profile.programSettings,
         showSmartPickerTarget = features.profile.smartPickerTarget,
         showDeveloperSettings = features.profile.developerSettings,
         debugSurfaceOverride = debugSurfaceOverride,
     )
+}
+
+@Composable
+private fun DeveloperSettingsScreen(
+    features: AppFeatureConfig,
+    defaultFeatures: AppFeatureConfig,
+    overrides: Map<FeatureFlagKey, Boolean>,
+    onToggleFlag: (FeatureFlagKey, Boolean) -> Unit,
+    onResetAll: () -> Unit,
+    onBack: () -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        HistoryDetailHeader(title = "Developer Settings", onBack = onBack)
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 132.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item(key = "dev-flags-summary") {
+                CompactSectionCard(
+                    title = "Feature Flags",
+                    subtitle = "Base config: ${defaultFeatures.releaseName} • ${overrides.size} modified",
+                ) {
+                    Text(
+                        "All flags default to this build's settings. Toggle any feature to test it live across the app without code changes.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedButton(
+                        onClick = onResetAll,
+                        enabled = overrides.isNotEmpty(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Reset All to Defaults")
+                    }
+                }
+            }
+            FeatureFlagSection.entries.forEach { section ->
+                val sectionFlags = FeatureFlagKey.entries.filter { it.section == section }
+                item(key = "dev-flags-section-${section.name}") {
+                    CompactSectionCard(
+                        title = section.title,
+                        subtitle = section.subtitle,
+                    ) {
+                        sectionFlags.forEach { flag ->
+                            val currentValue = flag.read(features)
+                            val defaultValue = flag.read(defaultFeatures)
+                            val isModified = overrides.containsKey(flag)
+                            val defaultTag = if (defaultValue) "Default: On" else "Default: Off"
+                            val statusTag = if (isModified) "$defaultTag • Modified" else defaultTag
+                            SettingsSwitchRow(
+                                label = flag.label,
+                                checked = currentValue,
+                                onCheckedChange = { enabled -> onToggleFlag(flag, enabled) },
+                                supportingText = "${flag.description} ($statusTag)",
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 private fun openRestTimerSoundSettings(context: Context) {
@@ -10441,6 +10728,8 @@ private fun ProfileEditor(
     onImportPersonalData: (() -> Unit)? = null,
     onDeletePersonalData: (() -> Unit)? = null,
     onOpenPrivacyPolicy: (() -> Unit)? = null,
+    onOpenDeveloperSettings: (() -> Unit)? = null,
+    activeFeatureOverrideCount: Int = 0,
     showAppearanceSettings: Boolean = false,
     showProgramSettings: Boolean = true,
     showSmartPickerTarget: Boolean = true,
@@ -10881,6 +11170,24 @@ private fun ProfileEditor(
             enabled = durationValidationMessage == null,
         ) {
             Text(saveLabel)
+        }
+
+        if (onOpenDeveloperSettings != null) {
+            CompactSectionCard(
+                title = "Developer Settings",
+                subtitle = if (activeFeatureOverrideCount > 0) {
+                    "$activeFeatureOverrideCount feature flag override${if (activeFeatureOverrideCount == 1) "" else "s"} active"
+                } else {
+                    "Toggle feature flags locally to test capabilities before enabling them in production."
+                },
+            ) {
+                OutlinedButton(
+                    onClick = onOpenDeveloperSettings,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Developer Settings")
+                }
+            }
         }
     }
 
@@ -18567,12 +18874,14 @@ private fun HistoryDetailSheet(
     onDismiss: () -> Unit,
     onViewReceipt: () -> Unit,
     onReuseWorkout: (HistoryReuseMode) -> Unit,
+    onDeleteWorkout: () -> Unit,
     onShowExerciseDetail: (Long) -> Unit,
     onOpenExerciseHistory: (Long, String) -> Unit,
     onOpenExerciseVideos: (Long, String) -> Unit,
 ) {
     var infoFlag by remember { mutableStateOf<WorkoutAbFlagSnapshot?>(null) }
     var showReuseDialog by remember { mutableStateOf(false) }
+    var showDeleteConfirmation by remember { mutableStateOf(false) }
     ToastLiftModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
@@ -18698,11 +19007,29 @@ private fun HistoryDetailSheet(
                     }
                 }
             }
+            OutlinedButton(
+                onClick = { showDeleteConfirmation = true },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Delete Workout", color = MaterialTheme.colorScheme.error)
+            }
             Button(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
                 Text("Close")
             }
             Spacer(modifier = Modifier.height(24.dp))
         }
+    }
+    if (showDeleteConfirmation) {
+        ConfirmActionDialog(
+            title = "Delete workout?",
+            message = "This removes ${detail.title} from history.",
+            confirmLabel = "Delete",
+            onDismiss = { showDeleteConfirmation = false },
+            onConfirm = {
+                showDeleteConfirmation = false
+                onDeleteWorkout()
+            },
+        )
     }
     infoFlag?.let { flag ->
         AlertDialog(

@@ -85,4 +85,36 @@ class FeatureConfigTest {
         assertTrue(config.history.weeklyMuscleTargets)
         assertTrue(config.library.exerciseFamily)
     }
+
+    @Test
+    fun featureFlagOverrides_roundTripAllFlagsAndPruneMatchingDefaults() {
+        val base = FeatureConfigLoader.fromJson(
+            File("src/zstore/assets/feature-config.zstore.json").readText(),
+            productionDefaults = true,
+        )
+        var overrides = emptyMap<FeatureFlagKey, Boolean>()
+
+        // Flip every single flag away from its default and verify applyOverrides reflects every flip
+        FeatureFlagKey.entries.forEach { flag ->
+            val flipped = !flag.read(base)
+            overrides = computeUpdatedFeatureFlagOverrides(base, overrides, flag, flipped)
+        }
+        assertTrue(overrides.size == FeatureFlagKey.entries.size)
+        val allFlipped = base.applyOverrides(overrides)
+        FeatureFlagKey.entries.forEach { flag ->
+            assertTrue(
+                "Expected ${flag.storageKey} to be flipped",
+                flag.read(allFlipped) == !flag.read(base),
+            )
+        }
+
+        // Flip every flag back to its default and verify overrides become empty
+        FeatureFlagKey.entries.forEach { flag ->
+            val defaultVal = flag.read(base)
+            overrides = computeUpdatedFeatureFlagOverrides(base, overrides, flag, defaultVal)
+        }
+        assertTrue(overrides.isEmpty())
+        val restored = base.applyOverrides(overrides)
+        assertTrue(restored == base)
+    }
 }
