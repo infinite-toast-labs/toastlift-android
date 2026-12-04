@@ -7,6 +7,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import dev.toastlabs.toastlift.BuildConfig
+import dev.toastlabs.toastlift.config.FeatureFlagKey
+import dev.toastlabs.toastlift.config.applyOverrides
+import dev.toastlabs.toastlift.config.computeUpdatedFeatureFlagOverrides
 import dev.toastlabs.toastlift.data.ActiveSession
 import dev.toastlabs.toastlift.data.AbandonedWorkoutSummary
 import dev.toastlabs.toastlift.data.AdherenceCurrencyTrend
@@ -2194,7 +2197,47 @@ internal fun smartPickExerciseScore(
 }
 
 class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
-    internal val featureConfig = container.featureConfig
+    internal val defaultFeatureConfig = container.defaultFeatureConfig
+    internal var featureFlagOverrides by mutableStateOf(container.featureFlagOverrideStore.load())
+        private set
+    internal var featureConfig by mutableStateOf(container.featureConfig)
+        private set
+
+    fun setFeatureFlagOverride(flag: FeatureFlagKey, enabled: Boolean) {
+        val updatedOverrides = computeUpdatedFeatureFlagOverrides(
+            defaults = defaultFeatureConfig,
+            currentOverrides = featureFlagOverrides,
+            flag = flag,
+            enabled = enabled,
+        )
+        applyFeatureFlagOverrides(updatedOverrides)
+    }
+
+    fun resetFeatureFlagOverrides() {
+        container.featureFlagOverrideStore.clear()
+        applyFeatureFlagOverrides(emptyMap())
+    }
+
+    private fun applyFeatureFlagOverrides(overrides: Map<FeatureFlagKey, Boolean>) {
+        if (overrides.isEmpty()) {
+            container.featureFlagOverrideStore.clear()
+        } else {
+            container.featureFlagOverrideStore.save(overrides)
+        }
+        val effective = defaultFeatureConfig.applyOverrides(overrides)
+        featureFlagOverrides = overrides
+        container.featureConfig = effective
+        featureConfig = effective
+        refreshAll()
+        viewModelScope.launch(Dispatchers.IO) {
+            if (effective.global.workoutPrograms && effective.home.programs) {
+                loadProgramState()
+            }
+            if (effective.aiEnabled && effective.home.dailyCoach) {
+                refreshDailyCoachMessage(force = true)
+            }
+        }
+    }
 
     internal var uiState by mutableStateOf(AppUiState())
         private set

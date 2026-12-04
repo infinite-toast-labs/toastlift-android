@@ -4,12 +4,16 @@ import android.content.Context
 import dev.toastlabs.toastlift.BuildConfig
 import dev.toastlabs.toastlift.config.AppFeatureConfig
 import dev.toastlabs.toastlift.config.FeatureConfigLoader
+import dev.toastlabs.toastlift.config.FeatureFlagOverrideStore
+import dev.toastlabs.toastlift.config.applyOverrides
 
 class AppContainer(
     context: Context,
     val dataEnvironment: DataEnvironment = DataEnvironment.real(),
 ) {
-    val featureConfig: AppFeatureConfig = FeatureConfigLoader.load(context.applicationContext)
+    val defaultFeatureConfig: AppFeatureConfig = FeatureConfigLoader.load(context.applicationContext)
+    internal val featureFlagOverrideStore = FeatureFlagOverrideStore(context.applicationContext)
+    var featureConfig: AppFeatureConfig = defaultFeatureConfig.applyOverrides(featureFlagOverrideStore.load())
 
     internal val toastLiftDatabase = ToastLiftDatabase(
         context = context.applicationContext,
