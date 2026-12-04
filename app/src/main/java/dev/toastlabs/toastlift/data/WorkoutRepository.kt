@@ -254,6 +254,55 @@ internal fun appendDistinctTemplateExercise(
     }
 }
 
+internal data class WorkoutSetCompletionTimestampRow(
+    val workoutId: Long,
+    val performedExerciseId: Long,
+    val completedAtUtc: String?,
+)
+
+internal fun computeAverageSetCompletionIntervalsByWorkout(
+    rows: List<WorkoutSetCompletionTimestampRow>,
+): Map<Long, Int?> {
+    val groupedByWorkout = linkedMapOf<Long, LinkedHashMap<Long, MutableList<String?>>>()
+    rows.forEach { row ->
+        groupedByWorkout
+            .getOrPut(row.workoutId) { linkedMapOf() }
+            .getOrPut(row.performedExerciseId) { mutableListOf() } += row.completedAtUtc
+    }
+    return groupedByWorkout.mapValues { (_, exercises) ->
+        averageTimeBetweenSetCompletionsSeconds(exercises.values.map { it.toList() })
+    }
+}
+
+internal fun assembleHistorySummaries(
+    rawSummaries: List<HistorySummary>,
+    exerciseNamesByWorkoutId: Map<Long, List<String>>,
+    averageSetCompletionIntervalsByWorkoutId: Map<Long, Int?>,
+    strengthScoreSummary: StrengthScoreSummary? = null,
+    limit: Int? = null,
+): List<HistorySummary> {
+    val ordered = rawSummaries
+        .mapNotNull { summary ->
+            parseWorkoutOccurrenceAtUtc(summary.startedAtUtc, summary.completedAtUtc)
+                ?.let { occurredAt -> occurredAt to summary }
+        }
+        .sortedWith(
+            compareByDescending<Pair<Instant, HistorySummary>> { (occurredAt, _) -> occurredAt }
+                .thenByDescending { (_, summary) -> summary.id },
+        )
+    val selected = if (limit != null) ordered.take(limit.coerceAtLeast(0)) else ordered
+    val enriched = selected.map { (_, summary) ->
+        summary.copy(
+            exerciseNames = exerciseNamesByWorkoutId[summary.id].orEmpty(),
+            averageTimeBetweenSetCompletionsSeconds = averageSetCompletionIntervalsByWorkoutId[summary.id],
+        )
+    }
+    return applyStrengthScores(
+        history = enriched,
+        strengthScoreSummary = strengthScoreSummary,
+    )
+}
+
 class WorkoutRepository(private val database: ToastLiftDatabase, private val catalogRepository: CatalogRepository) {
     fun saveTemplate(name: String, origin: String, exercises: List<WorkoutExercise>) {
         val distinctExercises = distinctTemplateExercises(exercises)
@@ -1173,7 +1222,7 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
 
     fun loadHistory(strengthScoreSummary: StrengthScoreSummary? = null): List<HistorySummary> {
         val db = database.open()
-        val history = db.rawQuery(
+        val rawSummaries = db.rawQuery(
             """
             SELECT
                 pw.performed_workout_id,
@@ -1230,18 +1279,14 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                     )
                 }
             }
-        }.mapNotNull { summary ->
-            parseWorkoutOccurrenceAtUtc(summary.startedAtUtc, summary.completedAtUtc)?.let { occurredAt -> occurredAt to summary }
-        }.sortedByDescending { (occurredAt, _) -> occurredAt }
-            .take(20)
-            .map { (_, summary) ->
-                summary.copy(
-                    exerciseNames = loadExerciseNamesForWorkout(summary.id),
-                    averageTimeBetweenSetCompletionsSeconds = loadAverageSetCompletionIntervalSeconds(db, summary.id),
-                )
-            }
-        return applyStrengthScores(
-            history = history,
+        }
+        if (rawSummaries.isEmpty()) return emptyList()
+        val exerciseNamesByWorkoutId = loadExerciseNamesByWorkout(db)
+        val averageSetCompletionIntervalsByWorkoutId = loadAverageSetCompletionIntervalSecondsByWorkout(db)
+        return assembleHistorySummaries(
+            rawSummaries = rawSummaries,
+            exerciseNamesByWorkoutId = exerciseNamesByWorkoutId,
+            averageSetCompletionIntervalsByWorkoutId = averageSetCompletionIntervalsByWorkoutId,
             strengthScoreSummary = strengthScoreSummary,
         )
     }
@@ -1978,27 +2023,27 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
         )
     }
 
-    private fun loadExerciseNamesForWorkout(workoutId: Long): List<String> {
-        val db = database.open()
-        return db.rawQuery(
-            """
-            SELECT exercise_name
-            FROM performed_exercises pe
-            WHERE pe.performed_workout_id = ?
-              AND EXISTS (
-                  SELECT 1
-                  FROM performed_sets ps
-                  WHERE ps.performed_exercise_id = pe.performed_exercise_id
-                    AND ${loggedRepSignalClause()}
-              )
-            ORDER BY sort_order
-            """.trimIndent(),
-            arrayOf(workoutId.toString()),
-        ).use { cursor ->
-            buildList {
-                while (cursor.moveToNext()) add(cursor.getString(0))
-            }
+    private fun loadExerciseNamesByWorkout(
+        db: android.database.sqlite.SQLiteDatabase,
+    ): Map<Long, List<String>> = db.rawQuery(
+        """
+        SELECT pe.performed_workout_id, pe.exercise_name
+        FROM performed_exercises pe
+        WHERE EXISTS (
+            SELECT 1
+            FROM performed_sets ps
+            WHERE ps.performed_exercise_id = pe.performed_exercise_id
+              AND ${loggedRepSignalClause()}
+        )
+        ORDER BY pe.performed_workout_id, pe.sort_order, pe.performed_exercise_id
+        """.trimIndent(),
+        null,
+    ).use { cursor ->
+        val grouped = linkedMapOf<Long, MutableList<String>>()
+        while (cursor.moveToNext()) {
+            grouped.getOrPut(cursor.getLong(0)) { mutableListOf() } += cursor.getString(1)
         }
+        grouped.mapValues { (_, names) -> names.toList() }
     }
 
     private fun loadExerciseIdsForWorkout(workoutId: Long): List<Long> {
@@ -2049,6 +2094,38 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
             grouped.values.map { it.toList() }
         }
         return averageTimeBetweenSetCompletionsSeconds(groups)
+    }
+
+    private fun loadAverageSetCompletionIntervalSecondsByWorkout(
+        db: android.database.sqlite.SQLiteDatabase,
+    ): Map<Long, Int?> {
+        val rows = db.rawQuery(
+            """
+            SELECT
+                pe.performed_workout_id,
+                pe.performed_exercise_id,
+                ps.completed_at_utc
+            FROM performed_exercises pe
+            INNER JOIN performed_sets ps ON ps.performed_exercise_id = pe.performed_exercise_id
+            WHERE ps.is_completed = 1
+              AND ps.completed_at_utc IS NOT NULL
+            ORDER BY pe.performed_workout_id, pe.sort_order, ps.completed_at_utc, ps.performed_set_id
+            """.trimIndent(),
+            null,
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    add(
+                        WorkoutSetCompletionTimestampRow(
+                            workoutId = cursor.getLong(0),
+                            performedExerciseId = cursor.getLong(1),
+                            completedAtUtc = cursor.getStringOrNull(2),
+                        ),
+                    )
+                }
+            }
+        }
+        return computeAverageSetCompletionIntervalsByWorkout(rows)
     }
 
     private fun serializeCompletionReceiptSnapshot(snapshot: CompletionReceiptSnapshot): String {
