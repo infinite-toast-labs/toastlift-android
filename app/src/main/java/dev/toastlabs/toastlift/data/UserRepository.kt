@@ -851,7 +851,8 @@ class UserRepository(private val database: ToastLiftDatabase) {
                 exercise_id,
                 exercise_name,
                 last_set_reps_in_reserve,
-                last_set_rpe
+                last_set_rpe,
+                COALESCE(intensity_category, 'STANDARD')
             FROM performed_exercises
             WHERE performed_workout_id = ?
             ORDER BY sort_order, performed_exercise_id
@@ -869,6 +870,7 @@ class UserRepository(private val database: ToastLiftDatabase) {
                             .put("exercise_name", cursor.getString(3))
                             .putNullable("last_set_reps_in_reserve", cursor.optionalInt(4))
                             .putNullable("last_set_rpe", cursor.optionalDouble(5))
+                            .put("intensity_category", cursor.getStringOrNull(6) ?: ExerciseIntensityCategory.STANDARD.storageKey)
                             .put("sets", exportPerformedSets(db, performedExerciseId)),
                     )
                 }
@@ -1027,7 +1029,8 @@ class UserRepository(private val database: ToastLiftDatabase) {
                 notes,
                 last_set_reps_in_reserve,
                 fruit_icon,
-                $completionSequenceColumn
+                $completionSequenceColumn,
+                COALESCE(intensity_category, 'STANDARD')
             FROM $exerciseTable
             WHERE ${workoutTable}_workout_id = 1
             ORDER BY sort_order, $exerciseIdColumn
@@ -1051,6 +1054,7 @@ class UserRepository(private val database: ToastLiftDatabase) {
                             .putNullable("last_set_reps_in_reserve", cursor.optionalInt(9))
                             .putNullable("fruit_icon", cursor.getStringOrNull(10))
                             .putNullable("completion_sequence", cursor.optionalInt(11))
+                            .put("intensity_category", cursor.getStringOrNull(12) ?: ExerciseIntensityCategory.STANDARD.storageKey)
                             .put("sets", exportSessionSets(db, workoutTable, sessionExerciseId)),
                     )
                 }

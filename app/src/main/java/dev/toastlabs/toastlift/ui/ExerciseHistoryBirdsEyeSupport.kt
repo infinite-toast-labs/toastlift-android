@@ -55,7 +55,11 @@ import androidx.compose.ui.unit.sp
 import dev.toastlabs.toastlift.data.ExerciseHistoryDetail
 import dev.toastlabs.toastlift.data.ExerciseHistoryEntry
 import dev.toastlabs.toastlift.data.ExerciseHistorySet
+import dev.toastlabs.toastlift.data.ExerciseIntensityCategory
+import dev.toastlabs.toastlift.data.ExerciseIntensityFilter
 import dev.toastlabs.toastlift.data.ExerciseSummary
+import dev.toastlabs.toastlift.data.SessionExercise
+import dev.toastlabs.toastlift.data.SessionSet
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -99,6 +103,23 @@ internal data class ExerciseHistoryBirdsEyeRow(
     val deltaColumn: BirdsEyeDeltaColumn?,
     val hasPersonalRecord: Boolean,
     val isWeightJump: Boolean,
+    val intensityCategory: ExerciseIntensityCategory = ExerciseIntensityCategory.STANDARD,
+)
+
+internal data class ExerciseHistoryLiveRow(
+    val titleLabel: String,
+    val badgeLabel: String,
+    val intensityCategory: ExerciseIntensityCategory,
+    val setCount: Int,
+    val completedSetCount: Int,
+    val weightLabel: String,
+    val repsLabel: String,
+    val perSetWeightsLabel: String?,
+    val deltaLabel: String?,
+    val deltaKind: OverloadDeltaKind,
+    val deltaColumn: BirdsEyeDeltaColumn?,
+    val isWeightJump: Boolean,
+    val isModifiedFromPrescription: Boolean,
 )
 
 internal data class BirdsEyePagination(
@@ -246,6 +267,7 @@ internal fun buildExerciseHistoryBirdsEyeRows(
             deltaColumn = deltaColumn,
             hasPersonalRecord = entry.hasPersonalRecord,
             isWeightJump = deltaKind == OverloadDeltaKind.WeightUp,
+            intensityCategory = entry.intensityCategory,
         )
     }
 
@@ -253,6 +275,96 @@ internal fun buildExerciseHistoryBirdsEyeRows(
         BirdsEyeSortOrder.NewestFirst -> rows.asReversed()
         BirdsEyeSortOrder.OldestFirst -> rows
     }
+}
+
+private fun SessionSet.toLiveHistorySet(): ExerciseHistorySet {
+    val resolvedWeight = weight.trim().toDoubleOrNull()
+        ?: recommendedWeight.trim().toDoubleOrNull()
+    val resolvedReps = reps.trim().toIntOrNull()
+        ?: recommendedReps
+    return ExerciseHistorySet(
+        setNumber = setNumber,
+        reps = resolvedReps,
+        weight = resolvedWeight,
+        isRepPr = false,
+        isWeightPr = false,
+        isVolumePr = false,
+    )
+}
+
+private fun SessionSet.isModifiedFromPrescription(): Boolean {
+    val recWeight = recommendedWeight.trim().toDoubleOrNull()
+    val liveWeight = weight.trim().toDoubleOrNull()
+    val weightChanged = when {
+        recWeight != null && liveWeight != null -> abs(liveWeight - recWeight) > WEIGHT_EPSILON
+        recWeight == null && liveWeight != null && liveWeight > WEIGHT_EPSILON -> true
+        else -> false
+    }
+    val liveReps = reps.trim().toIntOrNull()
+    val repsChanged = recommendedReps != null && liveReps != null && liveReps != recommendedReps
+    return weightChanged || repsChanged
+}
+
+internal fun buildExerciseHistoryLiveRow(
+    liveExercise: SessionExercise,
+    entries: List<ExerciseHistoryEntry>,
+): ExerciseHistoryLiveRow {
+    val orderedSessionSets = liveExercise.sets.sortedBy { it.setNumber }
+    val liveSets = orderedSessionSets.map { it.toLiveHistorySet() }
+    val (weightLabel, perSetWeightsLabel) = if (liveSets.isEmpty()) {
+        "--" to null
+    } else {
+        formatSessionWeightSummary(liveSets)
+    }
+    val repsLabel = formatSessionReps(liveSets)
+    val livePrimaryWeight = sessionPrimaryWeight(liveSets)
+    val liveTotalReps = sessionTotalReps(liveSets)
+
+    val lastEntry = entries.firstOrNull()
+    val (deltaKind, deltaLabel, deltaColumn) = if (lastEntry == null || liveSets.isEmpty()) {
+        Triple(OverloadDeltaKind.Baseline, null, null)
+    } else {
+        val lastSets = chronologicalWorkingSets(lastEntry)
+        val weightDiff = livePrimaryWeight - sessionPrimaryWeight(lastSets)
+        val repDiff = liveTotalReps - sessionTotalReps(lastSets)
+        when {
+            weightDiff > WEIGHT_EPSILON -> Triple(
+                OverloadDeltaKind.WeightUp,
+                "+${formatBirdsEyeWeightValue(weightDiff)} lb",
+                BirdsEyeDeltaColumn.Weight,
+            )
+            weightDiff < -WEIGHT_EPSILON -> Triple(
+                OverloadDeltaKind.Decreased,
+                "-${formatBirdsEyeWeightValue(abs(weightDiff))} lb",
+                BirdsEyeDeltaColumn.Weight,
+            )
+            repDiff > 0 -> {
+                val unit = if (repDiff == 1) "rep" else "reps"
+                Triple(OverloadDeltaKind.RepsUp, "+$repDiff $unit", BirdsEyeDeltaColumn.Reps)
+            }
+            repDiff < 0 -> {
+                val unit = if (repDiff == -1) "rep" else "reps"
+                Triple(OverloadDeltaKind.Decreased, "$repDiff $unit", BirdsEyeDeltaColumn.Reps)
+            }
+            else -> Triple(OverloadDeltaKind.Maintained, "=", BirdsEyeDeltaColumn.Reps)
+        }
+    }
+
+    return ExerciseHistoryLiveRow(
+        titleLabel = "Today",
+        badgeLabel = "LIVE",
+        intensityCategory = liveExercise.intensityCategory,
+        setCount = orderedSessionSets.size,
+        completedSetCount = orderedSessionSets.count { it.completed },
+        weightLabel = weightLabel,
+        repsLabel = repsLabel,
+        perSetWeightsLabel = perSetWeightsLabel,
+        deltaLabel = deltaLabel,
+        deltaKind = deltaKind,
+        deltaColumn = deltaColumn,
+        isWeightJump = deltaKind == OverloadDeltaKind.WeightUp,
+        isModifiedFromPrescription = orderedSessionSets.any { it.isModifiedFromPrescription() },
+    )
 }
 
 /**
@@ -455,10 +567,73 @@ internal fun ExerciseHistoryViewModeToggle(
 }
 
 @Composable
+internal fun ExerciseHistoryIntensityFilterRow(
+    selected: ExerciseIntensityFilter,
+    enabled: Boolean,
+    onSelect: (ExerciseIntensityFilter) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val surface = MaterialTheme.colorScheme.surface
+    val accent = MaterialTheme.colorScheme.primary
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ExerciseIntensityFilter.entries.forEach { filter ->
+            val isSelected = selected == filter
+            val container = if (isSelected) {
+                accent.copy(alpha = 0.14f).compositeOver(surface)
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.24f).compositeOver(surface)
+            }
+            val contentColor = if (isSelected) {
+                accent
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            }.copy(alpha = if (enabled) 1f else 0.48f)
+            val borderColor = if (isSelected) {
+                accent.copy(alpha = 0.52f)
+            } else {
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(container)
+                    .border(BorderStroke(1.dp, borderColor), RoundedCornerShape(10.dp))
+                    .clickable(enabled = enabled, role = Role.Tab) { onSelect(filter) }
+                    .semantics {
+                        this.selected = isSelected
+                        contentDescription = "${filter.label} intensity filter"
+                    }
+                    .heightIn(min = 34.dp)
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = filter.label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = contentColor,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 internal fun ExerciseHistoryBirdsEyeTable(
     entries: List<ExerciseHistoryEntry>,
     sortOrder: BirdsEyeSortOrder,
     onToggleSortOrder: () -> Unit,
+    liveExercise: SessionExercise? = null,
+    showRowIntensityLabels: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val rows = remember(entries, sortOrder) {
@@ -469,6 +644,9 @@ internal fun ExerciseHistoryBirdsEyeTable(
     }
     val summary = remember(entries) {
         buildExerciseHistoryBirdsEyeSummary(entries = entries)
+    }
+    val liveRow = remember(liveExercise, entries) {
+        liveExercise?.let { buildExerciseHistoryLiveRow(liveExercise = it, entries = entries) }
     }
     val uiColors = LocalUiColors.current
     val statusColors = LocalStatusColors.current
@@ -499,7 +677,7 @@ internal fun ExerciseHistoryBirdsEyeTable(
             )
         }
 
-        if (pagination.pages.isNotEmpty()) {
+        if (pagination.pages.isNotEmpty() || liveRow != null) {
             Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = "Workout history",
@@ -507,48 +685,63 @@ internal fun ExerciseHistoryBirdsEyeTable(
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface,
             )
-            val density = LocalDensity.current
-            var maxPageHeightPx by remember(entries, sortOrder) { mutableIntStateOf(0) }
-            val minPagerHeightDp = with(density) { maxPageHeightPx.toDp() }
-            val isolateHorizontalFling = remember {
-                object : NestedScrollConnection {
-                    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity = available
+            if (pagination.pages.isEmpty()) {
+                BirdsEyePageCard(
+                    rows = emptyList(),
+                    liveRow = liveRow,
+                    showRowIntensityLabels = showRowIntensityLabels,
+                    sortOrder = sortOrder,
+                    onToggleSortOrder = onToggleSortOrder,
+                    uiColors = uiColors,
+                    statusColors = statusColors,
+                )
+            } else {
+                val density = LocalDensity.current
+                var maxPageHeightPx by remember(entries, sortOrder, liveRow) { mutableIntStateOf(0) }
+                val minPagerHeightDp = with(density) { maxPageHeightPx.toDp() }
+                val isolateHorizontalFling = remember {
+                    object : NestedScrollConnection {
+                        override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity = available
+                    }
                 }
-            }
-            HorizontalPager(
-                state = pagerState,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = minPagerHeightDp)
-                    .nestedScroll(isolateHorizontalFling),
-                pageSpacing = 12.dp,
-                verticalAlignment = Alignment.Top,
-            ) { pageIndex ->
-                val pageRows = pagination.pages.getOrElse(pageIndex) { emptyList() }
-                Box(
+                HorizontalPager(
+                    state = pagerState,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .onSizeChanged { size ->
-                            if (size.height > maxPageHeightPx) {
-                                maxPageHeightPx = size.height
-                            }
-                        },
-                ) {
-                    BirdsEyePageCard(
-                        rows = pageRows,
-                        sortOrder = sortOrder,
-                        onToggleSortOrder = onToggleSortOrder,
-                        uiColors = uiColors,
-                        statusColors = statusColors,
+                        .heightIn(min = minPagerHeightDp)
+                        .nestedScroll(isolateHorizontalFling),
+                    pageSpacing = 12.dp,
+                    verticalAlignment = Alignment.Top,
+                ) { pageIndex ->
+                    val pageRows = pagination.pages.getOrElse(pageIndex) { emptyList() }
+                    val pageLiveRow = liveRow.takeIf { pageIndex == pagination.defaultPageIndex }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onSizeChanged { size ->
+                                if (size.height > maxPageHeightPx) {
+                                    maxPageHeightPx = size.height
+                                }
+                            },
+                    ) {
+                        BirdsEyePageCard(
+                            rows = pageRows,
+                            liveRow = pageLiveRow,
+                            showRowIntensityLabels = showRowIntensityLabels,
+                            sortOrder = sortOrder,
+                            onToggleSortOrder = onToggleSortOrder,
+                            uiColors = uiColors,
+                            statusColors = statusColors,
+                        )
+                    }
+                }
+
+                if (pageCount > 1) {
+                    BirdsEyePageIndicatorDots(
+                        pageCount = pageCount,
+                        currentPage = pagerState.currentPage,
                     )
                 }
-            }
-
-            if (pageCount > 1) {
-                BirdsEyePageIndicatorDots(
-                    pageCount = pageCount,
-                    currentPage = pagerState.currentPage,
-                )
             }
         }
     }
@@ -557,6 +750,8 @@ internal fun ExerciseHistoryBirdsEyeTable(
 @Composable
 private fun BirdsEyePageCard(
     rows: List<ExerciseHistoryBirdsEyeRow>,
+    liveRow: ExerciseHistoryLiveRow?,
+    showRowIntensityLabels: Boolean,
     sortOrder: BirdsEyeSortOrder,
     onToggleSortOrder: () -> Unit,
     uiColors: UiColors,
@@ -679,11 +874,17 @@ private fun BirdsEyePageCard(
                                     )
                                 }
                             }
+                            val sessionSubtitle = if (showRowIntensityLabels && row.intensityCategory != ExerciseIntensityCategory.STANDARD) {
+                                "#${row.sessionNumber} · ${row.intensityCategory.label}"
+                            } else {
+                                "#${row.sessionNumber}"
+                            }
                             Text(
-                                text = "#${row.sessionNumber}",
+                                text = sessionSubtitle,
                                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFamily),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
 
@@ -759,6 +960,170 @@ private fun BirdsEyePageCard(
 
                 if (index < rows.lastIndex) {
                     HorizontalDivider(color = uiColors.chromeDivider.copy(alpha = 0.72f))
+                }
+            }
+
+            if (liveRow != null) {
+                if (rows.isNotEmpty()) {
+                    HorizontalDivider(
+                        thickness = 1.dp,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                    )
+                }
+                BirdsEyeLiveRowItem(
+                    liveRow = liveRow,
+                    statusColors = statusColors,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BirdsEyeLiveRowItem(
+    liveRow: ExerciseHistoryLiveRow,
+    statusColors: StatusColors,
+) {
+    val isDark = LocalToastLiftIsDarkTheme.current
+    val accent = MaterialTheme.colorScheme.primary
+    val rowHighlight = accent.copy(alpha = if (isDark) 0.14f else 0.08f)
+    val barColor = if (liveRow.isWeightJump) statusColors.surge else accent
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min)
+            .background(rowHighlight)
+            .semantics(mergeDescendants = true) {
+                contentDescription = "Current live workout, ${liveRow.intensityCategory.label}, ${liveRow.weightLabel}, ${liveRow.repsLabel}"
+            },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(3.dp)
+                .fillMaxHeight()
+                .background(barColor),
+        )
+
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = 11.dp, end = 14.dp, top = 11.dp, bottom = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // Workout column: Today + LIVE pill + intensity category
+            Column(
+                modifier = Modifier.weight(0.95f),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = liveRow.titleLabel,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(accent)
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = liveRow.badgeLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, letterSpacing = 0.4.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                val liveSubLabel = if (liveRow.isModifiedFromPrescription) {
+                    "${liveRow.intensityCategory.label} · Edited"
+                } else {
+                    liveRow.intensityCategory.label
+                }
+                Text(
+                    text = liveSubLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFamily),
+                    color = accent.copy(alpha = 0.9f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            // Weight column (+ weight delta)
+            val weightFontSize = if (liveRow.weightLabel.length > 9) 12.sp else 14.sp
+            Column(
+                modifier = Modifier.weight(1.0f),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    text = liveRow.weightLabel,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontFamily = MonoFamily,
+                        fontSize = weightFontSize,
+                    ),
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (liveRow.isWeightJump) {
+                        statusColors.surge
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    textAlign = TextAlign.End,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                if (liveRow.deltaColumn == BirdsEyeDeltaColumn.Weight) {
+                    liveRow.deltaLabel?.let { delta ->
+                        BirdsEyeDeltaBadge(
+                            label = delta,
+                            kind = liveRow.deltaKind,
+                            positiveColor = statusColors.surge,
+                        )
+                    }
+                }
+            }
+
+            // Reps column (+ rep delta & optional per-set weights)
+            Column(
+                modifier = Modifier
+                    .weight(1.3f)
+                    .padding(start = 8.dp),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    text = liveRow.repsLabel,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = MonoFamily),
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.End,
+                )
+                if (liveRow.perSetWeightsLabel != null) {
+                    Text(
+                        text = liveRow.perSetWeightsLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFamily),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.82f),
+                        textAlign = TextAlign.End,
+                    )
+                }
+                if (liveRow.deltaColumn == BirdsEyeDeltaColumn.Reps) {
+                    liveRow.deltaLabel?.let { delta ->
+                        BirdsEyeDeltaBadge(
+                            label = delta,
+                            kind = liveRow.deltaKind,
+                            positiveColor = statusColors.surge,
+                        )
+                    }
                 }
             }
         }

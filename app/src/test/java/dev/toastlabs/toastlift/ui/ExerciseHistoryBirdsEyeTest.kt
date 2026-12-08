@@ -2,7 +2,10 @@ package dev.toastlabs.toastlift.ui
 
 import dev.toastlabs.toastlift.data.ExerciseHistoryEntry
 import dev.toastlabs.toastlift.data.ExerciseHistorySet
+import dev.toastlabs.toastlift.data.ExerciseIntensityCategory
 import dev.toastlabs.toastlift.data.ExerciseSummary
+import dev.toastlabs.toastlift.data.SessionExercise
+import dev.toastlabs.toastlift.data.SessionSet
 import java.time.ZoneId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -304,10 +307,108 @@ class ExerciseHistoryBirdsEyeTest {
         assertTrue(summary?.comparisonPositive == true)
     }
 
+    @Test
+    fun buildLiveRow_reflectsLivePrescriptionAndUserModifiedWeightAndComputesOverloadDelta() {
+        val lastEntry = entry(
+            completedAtUtc = "2026-07-01T12:00:00Z",
+            hasPr = true,
+            intensityCategory = ExerciseIntensityCategory.HEAVY,
+            sets = listOf(
+                set(3, reps = 8, weight = 30.0),
+                set(2, reps = 8, weight = 40.0),
+                set(1, reps = 10, weight = 40.0),
+            ),
+        )
+
+        val prescribedLiveExercise = sessionExercise(
+            intensityCategory = ExerciseIntensityCategory.HEAVY,
+            sets = listOf(
+                SessionSet(setNumber = 1, targetReps = "8-10", recommendedReps = 10, recommendedWeight = "40", reps = "10", weight = "40"),
+                SessionSet(setNumber = 2, targetReps = "8-10", recommendedReps = 10, recommendedWeight = "40", reps = "10", weight = "40"),
+                SessionSet(setNumber = 3, targetReps = "8-10", recommendedReps = 10, recommendedWeight = "40", reps = "10", weight = "40"),
+            ),
+        )
+        val prescribedRow = buildExerciseHistoryLiveRow(
+            liveExercise = prescribedLiveExercise,
+            entries = listOf(lastEntry),
+        )
+        assertEquals("Today", prescribedRow.titleLabel)
+        assertEquals("LIVE", prescribedRow.badgeLabel)
+        assertEquals(ExerciseIntensityCategory.HEAVY, prescribedRow.intensityCategory)
+        assertEquals("40 lb", prescribedRow.weightLabel)
+        assertEquals("10 / 10 / 10", prescribedRow.repsLabel)
+        assertEquals("+4 reps", prescribedRow.deltaLabel)
+        assertEquals(OverloadDeltaKind.RepsUp, prescribedRow.deltaKind)
+        assertEquals(BirdsEyeDeltaColumn.Reps, prescribedRow.deltaColumn)
+        assertFalse(prescribedRow.isModifiedFromPrescription)
+
+        // User increases weight by +5 lb mid-workout -> live row reflects 45 lb and +5 lb overload delta
+        val bumpedLiveExercise = prescribedLiveExercise.copy(
+            sets = prescribedLiveExercise.sets.map { it.copy(weight = "45") },
+        )
+        val bumpedRow = buildExerciseHistoryLiveRow(
+            liveExercise = bumpedLiveExercise,
+            entries = listOf(lastEntry),
+        )
+        assertEquals("45 lb", bumpedRow.weightLabel)
+        assertEquals("+5 lb", bumpedRow.deltaLabel)
+        assertEquals(OverloadDeltaKind.WeightUp, bumpedRow.deltaKind)
+        assertEquals(BirdsEyeDeltaColumn.Weight, bumpedRow.deltaColumn)
+        assertTrue(bumpedRow.isWeightJump)
+        assertTrue(bumpedRow.isModifiedFromPrescription)
+    }
+
+    @Test
+    fun buildLiveRow_flagsMaintainedWhenMatchingLastPerformanceAndBaselineWhenNoHistory() {
+        val lastEntry = entry(
+            completedAtUtc = "2026-07-01T12:00:00Z",
+            hasPr = false,
+            sets = listOf(
+                set(1, reps = 10, weight = 40.0),
+                set(2, reps = 10, weight = 40.0),
+                set(3, reps = 10, weight = 40.0),
+            ),
+        )
+        val sameLiveExercise = sessionExercise(
+            intensityCategory = ExerciseIntensityCategory.HIGH_REPS,
+            sets = listOf(
+                SessionSet(setNumber = 1, targetReps = "10-12", recommendedReps = 10, recommendedWeight = "40", reps = "10", weight = "40"),
+                SessionSet(setNumber = 2, targetReps = "10-12", recommendedReps = 10, recommendedWeight = "40", reps = "10", weight = "40"),
+                SessionSet(setNumber = 3, targetReps = "10-12", recommendedReps = 10, recommendedWeight = "40", reps = "10", weight = "40"),
+            ),
+        )
+
+        val maintainedRow = buildExerciseHistoryLiveRow(sameLiveExercise, listOf(lastEntry))
+        assertEquals("=", maintainedRow.deltaLabel)
+        assertEquals(OverloadDeltaKind.Maintained, maintainedRow.deltaKind)
+        assertEquals(BirdsEyeDeltaColumn.Reps, maintainedRow.deltaColumn)
+
+        val baselineRow = buildExerciseHistoryLiveRow(sameLiveExercise, emptyList())
+        assertNull(baselineRow.deltaLabel)
+        assertEquals(OverloadDeltaKind.Baseline, baselineRow.deltaKind)
+        assertEquals("40 lb", baselineRow.weightLabel)
+        assertEquals("10 / 10 / 10", baselineRow.repsLabel)
+    }
+
+    private fun sessionExercise(
+        intensityCategory: ExerciseIntensityCategory,
+        sets: List<SessionSet>,
+    ): SessionExercise = SessionExercise(
+        exerciseId = 101L,
+        name = "Reverse Machine Flyes",
+        bodyRegion = "Upper Body",
+        targetMuscleGroup = "Shoulders",
+        equipment = "Machine",
+        restSeconds = 126,
+        sets = sets,
+        intensityCategory = intensityCategory,
+    )
+
     private fun entry(
         completedAtUtc: String,
         hasPr: Boolean,
         sets: List<ExerciseHistorySet>,
+        intensityCategory: ExerciseIntensityCategory = ExerciseIntensityCategory.STANDARD,
     ): ExerciseHistoryEntry = ExerciseHistoryEntry(
         completedAtUtc = completedAtUtc,
         workoutTitle = "Session",
@@ -319,6 +420,7 @@ class ExerciseHistoryBirdsEyeTest {
         lastSetRpe = 8.0,
         workingSets = sets,
         hasPersonalRecord = hasPr,
+        intensityCategory = intensityCategory,
     )
 
     private fun set(setNumber: Int, reps: Int?, weight: Double?): ExerciseHistorySet =

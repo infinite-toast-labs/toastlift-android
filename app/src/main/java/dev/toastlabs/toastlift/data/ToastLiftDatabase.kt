@@ -13,7 +13,7 @@ class ToastLiftDatabase(
 ) {
     private val databaseName = "toastlift.db"
     private val assetName = "functional_fitness_workout_generator.sqlite"
-    private val appVersion = 21
+    private val appVersion = 22
 
     @Volatile
     private var database: SQLiteDatabase? = null
@@ -537,6 +537,7 @@ class ToastLiftDatabase(
                 sort_order INTEGER NOT NULL,
                 exercise_id INTEGER NOT NULL,
                 exercise_name TEXT NOT NULL,
+                intensity_category TEXT NOT NULL DEFAULT 'STANDARD',
                 FOREIGN KEY (performed_workout_id) REFERENCES performed_workouts (performed_workout_id) ON DELETE CASCADE
             )
             """.trimIndent(),
@@ -552,6 +553,12 @@ class ToastLiftDatabase(
             table = "performed_exercises",
             column = "last_set_rpe",
             definition = "REAL",
+        )
+        ensureColumn(
+            db = db,
+            table = "performed_exercises",
+            column = "intensity_category",
+            definition = "TEXT NOT NULL DEFAULT 'STANDARD'",
         )
         db.execSQL(
             """
@@ -674,6 +681,7 @@ class ToastLiftDatabase(
                 rest_seconds INTEGER NOT NULL,
                 notes TEXT NOT NULL,
                 fruit_icon TEXT,
+                intensity_category TEXT NOT NULL DEFAULT 'STANDARD',
                 FOREIGN KEY (abandoned_workout_id) REFERENCES abandoned_workouts (abandoned_workout_id) ON DELETE CASCADE
             )
             """.trimIndent(),
@@ -689,6 +697,12 @@ class ToastLiftDatabase(
             table = "abandoned_exercises",
             column = "fruit_icon",
             definition = "TEXT",
+        )
+        ensureColumn(
+            db = db,
+            table = "abandoned_exercises",
+            column = "intensity_category",
+            definition = "TEXT NOT NULL DEFAULT 'STANDARD'",
         )
         db.execSQL(
             """
@@ -811,6 +825,7 @@ class ToastLiftDatabase(
                 notes TEXT NOT NULL,
                 last_set_reps_in_reserve INTEGER,
                 fruit_icon TEXT,
+                intensity_category TEXT NOT NULL DEFAULT 'STANDARD',
                 FOREIGN KEY (active_workout_id) REFERENCES active_workouts (active_workout_id) ON DELETE CASCADE
             )
             """.trimIndent(),
@@ -826,6 +841,12 @@ class ToastLiftDatabase(
             table = "active_exercises",
             column = "fruit_icon",
             definition = "TEXT",
+        )
+        ensureColumn(
+            db = db,
+            table = "active_exercises",
+            column = "intensity_category",
+            definition = "TEXT NOT NULL DEFAULT 'STANDARD'",
         )
         db.execSQL(
             """
