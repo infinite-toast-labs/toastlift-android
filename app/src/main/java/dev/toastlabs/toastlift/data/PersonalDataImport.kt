@@ -119,7 +119,7 @@ class PersonalDataImporter(
             insert(
                 db,
                 "performed_exercises",
-                listOf("performed_exercise_id", "performed_workout_id", "sort_order", "exercise_id", "exercise_name", "last_set_reps_in_reserve", "last_set_rpe"),
+                listOf("performed_exercise_id", "performed_workout_id", "sort_order", "exercise_id", "exercise_name", "last_set_reps_in_reserve", "last_set_rpe", "intensity_category"),
                 exerciseWithWorkoutId,
             )
             exercise.array("sets").forEachObject { set ->
@@ -142,7 +142,7 @@ class PersonalDataImporter(
         session.array("exercises").forEachObject { exercise ->
             val exId = "${prefix}_exercise_id"
             val exerciseWithParent = JSONObject(exercise.toString()).put("${prefix}_workout_id", 1)
-            insert(db, "${prefix}_exercises", listOf(exId, "${prefix}_workout_id", "sort_order", "exercise_id", "exercise_name", "body_region", "target_muscle_group", "equipment", "rest_seconds", "notes", "last_set_reps_in_reserve", "fruit_icon").filter { prefix == "active" || it != "last_set_reps_in_reserve" }, exerciseWithParent)
+            insert(db, "${prefix}_exercises", listOf(exId, "${prefix}_workout_id", "sort_order", "exercise_id", "exercise_name", "body_region", "target_muscle_group", "equipment", "rest_seconds", "notes", "last_set_reps_in_reserve", "fruit_icon", "intensity_category").filter { prefix == "active" || it != "last_set_reps_in_reserve" }, exerciseWithParent)
             exercise.array("sets").forEachObject { set ->
                 val setWithExerciseId = JSONObject(set.toString()).put(exId, exercise.getLong(exId))
                 insert(

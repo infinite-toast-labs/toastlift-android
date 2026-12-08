@@ -19,6 +19,7 @@ internal data class ExerciseHistoryRow(
     val weight: Double?,
     val isCompleted: Boolean,
     val startedAtUtc: String = completedAtUtc,
+    val intensityCategory: ExerciseIntensityCategory = ExerciseIntensityCategory.STANDARD,
 ) {
     val workoutOccurredAtUtc: String
         get() = resolveWorkoutOccurrenceAtUtc(startedAtUtc, completedAtUtc)
@@ -42,6 +43,7 @@ internal fun buildExerciseHistoryDetail(
     fallbackName: String,
     rows: List<ExerciseHistoryRow>,
     prOnly: Boolean,
+    intensityFilter: ExerciseIntensityFilter = ExerciseIntensityFilter.ALL,
 ): ExerciseHistoryDetail {
     val loggedRows = rows.filter { it.hasLoggedRepSignal() }
     if (loggedRows.isEmpty()) {
@@ -52,6 +54,8 @@ internal fun buildExerciseHistoryDetail(
             isPrOnlyFilterEnabled = prOnly,
             totalEntries = 0,
             prEntryCount = 0,
+            intensityFilter = intensityFilter,
+            categoryEntryCount = 0,
         )
     }
 
@@ -102,12 +106,14 @@ internal fun buildExerciseHistoryDetail(
                 workingSets = displayWorkingSets,
                 hasPersonalRecord = hasPersonalRecord,
                 startedAtUtc = header.first,
+                intensityCategory = sets.firstOrNull()?.intensityCategory ?: ExerciseIntensityCategory.STANDARD,
             )
         }
         .reversed()
 
-    val prEntryCount = allEntries.count { it.hasPersonalRecord }
-    val entries = if (prOnly) allEntries.filter { it.hasPersonalRecord } else allEntries
+    val categoryEntries = allEntries.filter { intensityFilter.matches(it.intensityCategory) }
+    val prEntryCount = categoryEntries.count { it.hasPersonalRecord }
+    val entries = if (prOnly) categoryEntries.filter { it.hasPersonalRecord } else categoryEntries
 
     return ExerciseHistoryDetail(
         exerciseId = exerciseId,
@@ -116,6 +122,8 @@ internal fun buildExerciseHistoryDetail(
         isPrOnlyFilterEnabled = prOnly,
         totalEntries = allEntries.size,
         prEntryCount = prEntryCount,
+        intensityFilter = intensityFilter,
+        categoryEntryCount = categoryEntries.size,
     )
 }
 
@@ -518,9 +526,9 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                     """
                     INSERT INTO performed_exercises (
                         performed_workout_id, sort_order, exercise_id, exercise_name,
-                        last_set_reps_in_reserve, last_set_rpe
+                        last_set_reps_in_reserve, last_set_rpe, intensity_category
                     )
-                    VALUES (?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                     """.trimIndent(),
                     arrayOf(
                         workoutId,
@@ -529,6 +537,7 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                         exercise.name,
                         exercise.lastSetRepsInReserve,
                         exercise.lastSetRepsInReserve?.let { 10 - it.toDouble() },
+                        exercise.intensityCategory.storageKey,
                     ),
                 )
                 val performedExerciseId = db.rawQuery("SELECT last_insert_rowid()", null).use { cursor ->
@@ -646,8 +655,8 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                     INSERT INTO active_exercises (
                         active_workout_id, sort_order, exercise_id, exercise_name, body_region,
                         target_muscle_group, equipment, rest_seconds, notes, last_set_reps_in_reserve,
-                        completion_sequence, fruit_icon
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        completion_sequence, fruit_icon, intensity_category
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """.trimIndent(),
                     arrayOf(
                         1,
@@ -662,6 +671,7 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                         exercise.lastSetRepsInReserve,
                         exercise.completionSequence,
                         exercise.fruitIcon,
+                        exercise.intensityCategory.storageKey,
                     ),
                 )
                 val activeExerciseId = db.rawQuery("SELECT last_insert_rowid()", null).use { cursor ->
@@ -743,7 +753,7 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
             """
             SELECT active_exercise_id, exercise_id, exercise_name, body_region, target_muscle_group,
                    equipment, rest_seconds, notes, last_set_reps_in_reserve, completion_sequence,
-                   fruit_icon
+                   fruit_icon, COALESCE(intensity_category, 'STANDARD')
             FROM active_exercises
             WHERE active_workout_id = 1
             ORDER BY sort_order
@@ -807,6 +817,7 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                             lastSetRepsInReserve = if (cursor.isNull(8)) null else cursor.getInt(8),
                             notes = cursor.getString(7),
                             fruitIcon = cursor.getStringOrNull(10),
+                            intensityCategory = parseExerciseIntensityCategory(cursor.getStringOrNull(11)),
                             workUnits = catalogRepository.loadExerciseWorkUnits(cursor.getLong(1)),
                             sets = sets,
                         ),
@@ -1037,8 +1048,8 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                     INSERT INTO abandoned_exercises (
                         abandoned_workout_id, sort_order, exercise_id, exercise_name, body_region,
                         target_muscle_group, equipment, rest_seconds, notes, last_set_reps_in_reserve,
-                        fruit_icon
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        fruit_icon, intensity_category
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """.trimIndent(),
                     arrayOf(
                         1,
@@ -1052,6 +1063,7 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                         exercise.notes,
                         exercise.lastSetRepsInReserve,
                         exercise.fruitIcon,
+                        exercise.intensityCategory.storageKey,
                     ),
                 )
                 val abandonedExerciseId = db.rawQuery("SELECT last_insert_rowid()", null).use { cursor ->
@@ -1130,7 +1142,8 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
         val exercises = db.rawQuery(
             """
             SELECT abandoned_exercise_id, exercise_id, exercise_name, body_region, target_muscle_group,
-                   equipment, rest_seconds, notes, last_set_reps_in_reserve, fruit_icon
+                   equipment, rest_seconds, notes, last_set_reps_in_reserve, fruit_icon,
+                   COALESCE(intensity_category, 'STANDARD')
             FROM abandoned_exercises
             WHERE abandoned_workout_id = 1
             ORDER BY sort_order
@@ -1193,6 +1206,7 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                             lastSetRepsInReserve = if (cursor.isNull(8)) null else cursor.getInt(8),
                             notes = cursor.getString(7),
                             fruitIcon = cursor.getStringOrNull(9),
+                            intensityCategory = parseExerciseIntensityCategory(cursor.getStringOrNull(10)),
                             workUnits = catalogRepository.loadExerciseWorkUnits(cursor.getLong(1)),
                             sets = sets,
                         ),
@@ -2572,13 +2586,19 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
         }
     }
 
-    fun loadExerciseHistory(exerciseId: Long, fallbackName: String, prOnly: Boolean = false): ExerciseHistoryDetail {
+    fun loadExerciseHistory(
+        exerciseId: Long,
+        fallbackName: String,
+        prOnly: Boolean = false,
+        intensityFilter: ExerciseIntensityFilter = ExerciseIntensityFilter.ALL,
+    ): ExerciseHistoryDetail {
         val rows = loadExerciseHistoryRows(exerciseId)
         return buildExerciseHistoryDetail(
             exerciseId = exerciseId,
             fallbackName = fallbackName,
             rows = rows,
             prOnly = prOnly,
+            intensityFilter = intensityFilter,
         )
     }
 
@@ -2599,7 +2619,8 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                 ps.set_number,
                 ps.actual_reps,
                 ps.weight_value,
-                ps.is_completed
+                ps.is_completed,
+                COALESCE(pe.intensity_category, 'STANDARD')
             FROM performed_workouts pw
             INNER JOIN performed_exercises pe ON pe.performed_workout_id = pw.performed_workout_id
             INNER JOIN performed_sets ps ON ps.performed_exercise_id = pe.performed_exercise_id
@@ -2623,6 +2644,7 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                             reps = if (cursor.isNull(7)) null else cursor.getInt(7),
                             weight = if (cursor.isNull(8)) null else cursor.getDouble(8),
                             isCompleted = cursor.getInt(9) == 1,
+                            intensityCategory = parseExerciseIntensityCategory(cursor.getStringOrNull(10)),
                         ),
                     )
                 }

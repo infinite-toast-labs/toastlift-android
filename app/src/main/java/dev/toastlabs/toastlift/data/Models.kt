@@ -740,6 +740,55 @@ data class ExerciseHistorySet(
     val isVolumePr: Boolean,
 )
 
+enum class ExerciseIntensityCategory(
+    val storageKey: String,
+    val label: String,
+) {
+    STANDARD("STANDARD", "Standard"),
+    HEAVY("HEAVY", "Heavy"),
+    HIGH_REPS("HIGH_REPS", "High Rep"),
+}
+
+enum class ExerciseIntensityFilter(val label: String) {
+    ALL("All"),
+    STANDARD("Standard"),
+    HEAVY("Heavy"),
+    HIGH_REPS("High Rep"),
+}
+
+fun parseExerciseIntensityCategory(raw: String?): ExerciseIntensityCategory {
+    return when (raw?.trim()?.uppercase()) {
+        "HEAVY" -> ExerciseIntensityCategory.HEAVY
+        "HIGH_REPS", "HIGH_REP" -> ExerciseIntensityCategory.HIGH_REPS
+        else -> ExerciseIntensityCategory.STANDARD
+    }
+}
+
+fun exerciseIntensityCategoryForFocusKey(focusKey: String?): ExerciseIntensityCategory {
+    return when (intensityPrescriptionIntentForFocusKey(focusKey)) {
+        IntensityPrescriptionIntent.HEAVY -> ExerciseIntensityCategory.HEAVY
+        IntensityPrescriptionIntent.HIGH_REPS -> ExerciseIntensityCategory.HIGH_REPS
+        IntensityPrescriptionIntent.STANDARD -> ExerciseIntensityCategory.STANDARD
+    }
+}
+
+fun ExerciseIntensityCategory.toHistoryFilter(): ExerciseIntensityFilter {
+    return when (this) {
+        ExerciseIntensityCategory.STANDARD -> ExerciseIntensityFilter.STANDARD
+        ExerciseIntensityCategory.HEAVY -> ExerciseIntensityFilter.HEAVY
+        ExerciseIntensityCategory.HIGH_REPS -> ExerciseIntensityFilter.HIGH_REPS
+    }
+}
+
+fun ExerciseIntensityFilter.matches(category: ExerciseIntensityCategory): Boolean {
+    return when (this) {
+        ExerciseIntensityFilter.ALL -> true
+        ExerciseIntensityFilter.STANDARD -> category == ExerciseIntensityCategory.STANDARD
+        ExerciseIntensityFilter.HEAVY -> category == ExerciseIntensityCategory.HEAVY
+        ExerciseIntensityFilter.HIGH_REPS -> category == ExerciseIntensityCategory.HIGH_REPS
+    }
+}
+
 data class ExerciseHistoryEntry(
     val completedAtUtc: String,
     val workoutTitle: String,
@@ -752,6 +801,7 @@ data class ExerciseHistoryEntry(
     val workingSets: List<ExerciseHistorySet>,
     val hasPersonalRecord: Boolean,
     val startedAtUtc: String = completedAtUtc,
+    val intensityCategory: ExerciseIntensityCategory = ExerciseIntensityCategory.STANDARD,
 ) {
     val workoutOccurredAtUtc: String
         get() = resolveWorkoutOccurrenceAtUtc(startedAtUtc, completedAtUtc)
@@ -764,6 +814,8 @@ data class ExerciseHistoryDetail(
     val isPrOnlyFilterEnabled: Boolean,
     val totalEntries: Int,
     val prEntryCount: Int,
+    val intensityFilter: ExerciseIntensityFilter = ExerciseIntensityFilter.ALL,
+    val categoryEntryCount: Int = totalEntries,
 )
 
 data class ExercisePreviousSetPerformance(
@@ -921,6 +973,7 @@ data class SessionExercise(
     val lastSetRepsInReserve: Int? = null,
     val notes: String = "",
     val fruitIcon: String? = null,
+    val intensityCategory: ExerciseIntensityCategory = ExerciseIntensityCategory.STANDARD,
 )
 
 data class ActiveSession(

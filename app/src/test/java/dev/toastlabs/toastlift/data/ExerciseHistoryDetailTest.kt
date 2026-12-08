@@ -214,6 +214,102 @@ class ExerciseHistoryDetailTest {
         assertEquals(1, stats?.previousSessionSetsBySetNumber?.get(2)?.repsInReserve)
     }
 
+    @Test
+    fun parseExerciseIntensityCategory_grandfathersNullOrUnknownToStandard() {
+        assertEquals(ExerciseIntensityCategory.STANDARD, parseExerciseIntensityCategory(null))
+        assertEquals(ExerciseIntensityCategory.STANDARD, parseExerciseIntensityCategory(""))
+        assertEquals(ExerciseIntensityCategory.STANDARD, parseExerciseIntensityCategory("UNKNOWN"))
+        assertEquals(ExerciseIntensityCategory.STANDARD, parseExerciseIntensityCategory("STANDARD"))
+        assertEquals(ExerciseIntensityCategory.HEAVY, parseExerciseIntensityCategory("heavy"))
+        assertEquals(ExerciseIntensityCategory.HIGH_REPS, parseExerciseIntensityCategory("HIGH_REPS"))
+        assertEquals(ExerciseIntensityCategory.HIGH_REPS, parseExerciseIntensityCategory("HIGH_REP"))
+    }
+
+    @Test
+    fun exerciseIntensityCategoryForFocusKey_mapsHeavyHighRepsAndStandardFocuses() {
+        assertEquals(ExerciseIntensityCategory.HEAVY, exerciseIntensityCategoryForFocusKey(FORMULA_A_UPPER_PUSH_STRENGTH_FOCUS_KEY))
+        assertEquals(ExerciseIntensityCategory.HEAVY, exerciseIntensityCategoryForFocusKey(FORMULA_B_GLUTES_HAMSTRINGS_STRENGTH_FOCUS_KEY))
+        assertEquals(ExerciseIntensityCategory.HIGH_REPS, exerciseIntensityCategoryForFocusKey(FORMULA_A_LOWER_HIGH_REPS_FOCUS_KEY))
+        assertEquals(ExerciseIntensityCategory.HIGH_REPS, exerciseIntensityCategoryForFocusKey(FORMULA_B_UPPER_CHEST_HIGH_REPS_FOCUS_KEY))
+        assertEquals(ExerciseIntensityCategory.STANDARD, exerciseIntensityCategoryForFocusKey("upper_body"))
+        assertEquals(ExerciseIntensityCategory.STANDARD, exerciseIntensityCategoryForFocusKey(null))
+    }
+
+    @Test
+    fun buildExerciseHistoryDetail_filtersByIntensityCategoryAndCombinesWithPrOnly() {
+        val rows = listOf(
+            row(
+                completedAtUtc = "2026-03-01T12:00:00Z",
+                workoutTitle = "Legacy Standard",
+                setNumber = 1,
+                reps = 10,
+                weight = 40.0,
+                intensityCategory = ExerciseIntensityCategory.STANDARD,
+            ),
+            row(
+                completedAtUtc = "2026-03-03T12:00:00Z",
+                workoutTitle = "Heavy Push",
+                setNumber = 1,
+                reps = 6,
+                weight = 50.0,
+                intensityCategory = ExerciseIntensityCategory.HEAVY,
+            ),
+            row(
+                completedAtUtc = "2026-03-05T12:00:00Z",
+                workoutTitle = "Heavy Push 2",
+                setNumber = 1,
+                reps = 5,
+                weight = 45.0,
+                intensityCategory = ExerciseIntensityCategory.HEAVY,
+            ),
+            row(
+                completedAtUtc = "2026-03-07T12:00:00Z",
+                workoutTitle = "High Rep Push",
+                setNumber = 1,
+                reps = 15,
+                weight = 30.0,
+                intensityCategory = ExerciseIntensityCategory.HIGH_REPS,
+            ),
+        )
+
+        val heavyAll = buildExerciseHistoryDetail(
+            exerciseId = 42L,
+            fallbackName = "Reverse Machine Flyes",
+            rows = rows,
+            prOnly = false,
+            intensityFilter = ExerciseIntensityFilter.HEAVY,
+        )
+        assertEquals(ExerciseIntensityFilter.HEAVY, heavyAll.intensityFilter)
+        assertEquals(4, heavyAll.totalEntries)
+        assertEquals(2, heavyAll.categoryEntryCount)
+        assertEquals(1, heavyAll.prEntryCount)
+        assertEquals(listOf("Heavy Push 2", "Heavy Push"), heavyAll.entries.map { it.workoutTitle })
+        assertTrue(heavyAll.entries.all { it.intensityCategory == ExerciseIntensityCategory.HEAVY })
+
+        val heavyPrOnly = buildExerciseHistoryDetail(
+            exerciseId = 42L,
+            fallbackName = "Reverse Machine Flyes",
+            rows = rows,
+            prOnly = true,
+            intensityFilter = ExerciseIntensityFilter.HEAVY,
+        )
+        assertEquals(4, heavyPrOnly.totalEntries)
+        assertEquals(2, heavyPrOnly.categoryEntryCount)
+        assertEquals(1, heavyPrOnly.prEntryCount)
+        assertEquals(listOf("Heavy Push"), heavyPrOnly.entries.map { it.workoutTitle })
+
+        val allCategories = buildExerciseHistoryDetail(
+            exerciseId = 42L,
+            fallbackName = "Reverse Machine Flyes",
+            rows = rows,
+            prOnly = false,
+            intensityFilter = ExerciseIntensityFilter.ALL,
+        )
+        assertEquals(4, allCategories.totalEntries)
+        assertEquals(4, allCategories.categoryEntryCount)
+        assertEquals(4, allCategories.entries.size)
+    }
+
     private fun row(
         completedAtUtc: String,
         workoutTitle: String,
@@ -222,6 +318,7 @@ class ExerciseHistoryDetailTest {
         weight: Double?,
         isCompleted: Boolean = true,
         startedAtUtc: String = completedAtUtc,
+        intensityCategory: ExerciseIntensityCategory = ExerciseIntensityCategory.STANDARD,
     ): ExerciseHistoryRow {
         return ExerciseHistoryRow(
             completedAtUtc = completedAtUtc,
@@ -234,6 +331,7 @@ class ExerciseHistoryDetailTest {
             weight = weight,
             isCompleted = isCompleted,
             startedAtUtc = startedAtUtc,
+            intensityCategory = intensityCategory,
         )
     }
 }

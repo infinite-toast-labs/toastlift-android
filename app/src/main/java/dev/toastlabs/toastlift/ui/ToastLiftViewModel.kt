@@ -45,6 +45,10 @@ import dev.toastlabs.toastlift.data.ExerciseFamily
 import dev.toastlabs.toastlift.data.ExerciseHistoryDetail
 import dev.toastlabs.toastlift.data.ExerciseHistoryEntry
 import dev.toastlabs.toastlift.data.ExerciseHistorySet
+import dev.toastlabs.toastlift.data.ExerciseIntensityCategory
+import dev.toastlabs.toastlift.data.ExerciseIntensityFilter
+import dev.toastlabs.toastlift.data.exerciseIntensityCategoryForFocusKey
+import dev.toastlabs.toastlift.data.toHistoryFilter
 import dev.toastlabs.toastlift.data.ExercisePerformanceStats
 import dev.toastlabs.toastlift.data.ExerciseSummary
 import dev.toastlabs.toastlift.data.ExerciseVideoLinks
@@ -2503,6 +2507,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
                         exerciseId = it.exerciseId,
                         fallbackName = it.exerciseName,
                         prOnly = it.isPrOnlyFilterEnabled,
+                        intensityFilter = it.intensityFilter,
                     )
                 },
                 programSetupDraft = programSetupDraft,
@@ -3519,11 +3524,16 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun openExerciseHistory(exerciseId: Long, exerciseName: String) {
+        val initialIntensityFilter = defaultExerciseHistoryIntensityFilter(
+            exerciseId = exerciseId,
+            activeSession = uiState.activeSession,
+        )
         viewModelScope.launch(Dispatchers.IO) {
             val detail = container.workoutRepository.loadExerciseHistory(
                 exerciseId = exerciseId,
                 fallbackName = exerciseName,
                 prOnly = false,
+                intensityFilter = initialIntensityFilter,
             )
             uiState = uiState.copy(selectedExerciseHistory = detail)
         }
@@ -3537,6 +3547,21 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
                 exerciseId = currentDetail.exerciseId,
                 fallbackName = currentDetail.exerciseName,
                 prOnly = prOnly,
+                intensityFilter = currentDetail.intensityFilter,
+            )
+            uiState = uiState.copy(selectedExerciseHistory = detail)
+        }
+    }
+
+    fun setExerciseHistoryIntensityFilter(intensityFilter: ExerciseIntensityFilter) {
+        val currentDetail = uiState.selectedExerciseHistory ?: return
+        if (currentDetail.intensityFilter == intensityFilter) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val detail = container.workoutRepository.loadExerciseHistory(
+                exerciseId = currentDetail.exerciseId,
+                fallbackName = currentDetail.exerciseName,
+                prOnly = currentDetail.isPrOnlyFilterEnabled,
+                intensityFilter = intensityFilter,
             )
             uiState = uiState.copy(selectedExerciseHistory = detail)
         }
@@ -7712,10 +7737,13 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
     private fun appendWorkoutExercisesToActiveSession(exercises: List<WorkoutExercise>) {
         if (exercises.isEmpty()) return
         val session = uiState.activeSession ?: return
+        val sessionIntensity = exerciseIntensityCategoryForFocusKey(session.focusKey)
         viewModelScope.launch(Dispatchers.IO) {
             val profile = uiState.profile
             val history = container.generatorRepository.loadHistoricalSetsForRecommendations()
-            val additions = exercises.map { exercise -> buildSessionExercise(exercise, profile, history) }
+            val additions = exercises.map { exercise ->
+                buildSessionExercise(exercise, profile, history, intensityCategory = sessionIntensity)
+            }
             val updatedSession = ensureSessionFruitIcons(
                 session.copy(exercises = session.exercises + additions),
             )
@@ -7785,6 +7813,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
     private fun buildActiveSession(workout: WorkoutPlan): ActiveSession {
         val profile = container.userRepository.loadProfile()
         val history = container.generatorRepository.loadHistoricalSetsForRecommendations()
+        val sessionIntensity = exerciseIntensityCategoryForFocusKey(workout.focusKey)
         return ensureSessionFruitIcons(
             ActiveSession(
                 title = workout.title,
@@ -7795,7 +7824,9 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
                 subtitle = workout.subtitle,
                 estimatedMinutes = workout.estimatedMinutes,
                 sessionFormat = workout.sessionFormat,
-                exercises = workout.exercises.map { exercise -> buildSessionExercise(exercise, profile, history) },
+                exercises = workout.exercises.map { exercise ->
+                    buildSessionExercise(exercise, profile, history, intensityCategory = sessionIntensity)
+                },
             ),
         )
     }
@@ -7804,6 +7835,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
         exercise: WorkoutExercise,
         profile: UserProfile?,
         history: List<dev.toastlabs.toastlift.data.HistoricalExerciseSet>,
+        intensityCategory: ExerciseIntensityCategory = ExerciseIntensityCategory.STANDARD,
     ): SessionExercise {
         val workUnits = container.catalogRepository.loadExerciseWorkUnits(exercise.exerciseId)
         if (exercise.startingSets.isNotEmpty()) {
@@ -7815,6 +7847,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
                 equipment = exercise.equipment,
                 restSeconds = exercise.restSeconds,
                 workUnits = workUnits,
+                intensityCategory = intensityCategory,
                 sets = exercise.startingSets
                     .sortedBy(WorkoutExerciseSetDraft::setNumber)
                     .map { draft -> sessionSetFromHistoryReuseDraft(draft, exercise.repRange) },
@@ -7833,6 +7866,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
             equipment = exercise.equipment,
             restSeconds = exercise.restSeconds,
             workUnits = workUnits,
+            intensityCategory = intensityCategory,
             sets = generatedSessionSetNumbers(exercise.sets).map { setNo ->
                 val initialWeight = dev.toastlabs.toastlift.data.formatRecommendedWeight(prescription.recommendedWeight)
                 SessionSet(
@@ -7932,4 +7966,13 @@ class ToastLiftViewModelFactory(
         }
         error("Unknown ViewModel class: ${modelClass.name}")
     }
+}
+
+internal fun defaultExerciseHistoryIntensityFilter(
+    exerciseId: Long,
+    activeSession: ActiveSession?,
+): ExerciseIntensityFilter {
+    val liveExercise = activeSession?.exercises?.firstOrNull { it.exerciseId == exerciseId }
+        ?: return ExerciseIntensityFilter.ALL
+    return liveExercise.intensityCategory.toHistoryFilter()
 }

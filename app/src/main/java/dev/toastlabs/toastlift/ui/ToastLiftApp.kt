@@ -238,6 +238,8 @@ import dev.toastlabs.toastlift.data.EarnedBountyCard
 import dev.toastlabs.toastlift.data.formatBountySeconds
 import dev.toastlabs.toastlift.data.ExerciseDetail
 import dev.toastlabs.toastlift.data.ExerciseHistoryDetail
+import dev.toastlabs.toastlift.data.ExerciseIntensityCategory
+import dev.toastlabs.toastlift.data.ExerciseIntensityFilter
 import dev.toastlabs.toastlift.data.ExercisePerformanceStats
 import dev.toastlabs.toastlift.data.ExercisePreviousSetPerformance
 import dev.toastlabs.toastlift.data.AdherenceCurrencyTrend
@@ -1729,13 +1731,18 @@ fun ToastLiftApp(
                 )
             }
             state.selectedExerciseHistory?.let { detail ->
+                val liveSessionExercise = state.activeSession?.exercises?.firstOrNull {
+                    it.exerciseId == detail.exerciseId
+                }
                 ExerciseHistorySheet(
                     detail = detail,
+                    liveExercise = liveSessionExercise,
                     viewMode = state.exerciseHistoryViewMode,
                     onSelectViewMode = viewModel::setExerciseHistoryViewMode,
                     birdsEyeSortOrder = state.exerciseHistoryBirdsEyeSortOrder,
                     onToggleBirdsEyeSortOrder = viewModel::toggleExerciseHistoryBirdsEyeSortOrder,
                     onTogglePrOnly = viewModel::setExerciseHistoryPrOnly,
+                    onSelectIntensityFilter = viewModel::setExerciseHistoryIntensityFilter,
                     onDismiss = viewModel::closeExerciseHistory,
                 )
             }
@@ -19063,15 +19070,19 @@ internal data class ExerciseHistoryEmptyStateContent(
 internal fun exerciseHistorySummary(detail: ExerciseHistoryDetail): String {
     if (detail.totalEntries == 0) return "No sessions logged yet"
 
-    val sessionLabel = if (detail.totalEntries == 1) "session" else "sessions"
-    val prLabel = if (detail.prEntryCount == 1) "PR session" else "PR sessions"
+    val isCategoryFiltered = detail.intensityFilter != ExerciseIntensityFilter.ALL
+    val categoryPrefix = if (isCategoryFiltered) "${detail.intensityFilter.label} " else ""
+    val visibleTotal = if (isCategoryFiltered) detail.categoryEntryCount else detail.totalEntries
+    val sessionLabel = if (visibleTotal == 1) "session" else "sessions"
+    val prLabel = if (detail.entries.size == 1) "PR session" else "PR sessions"
     val withPrLabel = if (detail.prEntryCount == 1) "with PR" else "with PRs"
 
     return when {
-        detail.isPrOnlyFilterEnabled && detail.prEntryCount == 0 -> "No PR sessions yet"
-        detail.isPrOnlyFilterEnabled -> "Showing ${detail.entries.size} $prLabel"
-        detail.prEntryCount > 0 -> "${detail.totalEntries} $sessionLabel · ${detail.prEntryCount} $withPrLabel"
-        else -> "${detail.totalEntries} $sessionLabel"
+        isCategoryFiltered && detail.categoryEntryCount == 0 -> "No ${detail.intensityFilter.label} sessions yet"
+        detail.isPrOnlyFilterEnabled && detail.prEntryCount == 0 -> "No ${categoryPrefix}PR sessions yet"
+        detail.isPrOnlyFilterEnabled -> "Showing ${detail.entries.size} ${categoryPrefix}$prLabel"
+        detail.prEntryCount > 0 -> "$visibleTotal ${categoryPrefix}$sessionLabel · ${detail.prEntryCount} $withPrLabel"
+        else -> "$visibleTotal ${categoryPrefix}$sessionLabel"
     }
 }
 
@@ -19081,6 +19092,12 @@ internal fun exerciseHistoryEmptyState(detail: ExerciseHistoryDetail): ExerciseH
             title = "No exercise history yet",
             subtitle = "Complete a workout with this exercise and the performed sets will appear here.",
         )
+
+        detail.intensityFilter != ExerciseIntensityFilter.ALL && detail.categoryEntryCount == 0 ->
+            ExerciseHistoryEmptyStateContent(
+                title = "No ${detail.intensityFilter.label} sessions yet",
+                subtitle = "Switch to All to view every logged session for this exercise.",
+            )
 
         detail.isPrOnlyFilterEnabled -> ExerciseHistoryEmptyStateContent(
             title = "No PR entries yet",
@@ -19098,14 +19115,17 @@ internal fun exerciseHistoryEmptyState(detail: ExerciseHistoryDetail): ExerciseH
 @Composable
 private fun ExerciseHistorySheet(
     detail: ExerciseHistoryDetail,
+    liveExercise: SessionExercise?,
     viewMode: ExerciseHistoryViewMode,
     onSelectViewMode: (ExerciseHistoryViewMode) -> Unit,
     birdsEyeSortOrder: BirdsEyeSortOrder,
     onToggleBirdsEyeSortOrder: () -> Unit,
     onTogglePrOnly: (Boolean) -> Unit,
+    onSelectIntensityFilter: (ExerciseIntensityFilter) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val emptyState = if (detail.entries.isEmpty()) exerciseHistoryEmptyState(detail) else null
+    val hasHistoryOrLive = detail.totalEntries > 0 || liveExercise != null
     ToastLiftModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
@@ -19136,7 +19156,7 @@ private fun ExerciseHistorySheet(
             ) {
                 ExerciseHistoryViewModeToggle(
                     selected = viewMode,
-                    enabled = detail.totalEntries > 0,
+                    enabled = hasHistoryOrLive,
                     onSelect = onSelectViewMode,
                 )
                 ExerciseHistoryPrFilter(
@@ -19145,21 +19165,37 @@ private fun ExerciseHistorySheet(
                     enabled = detail.totalEntries > 0,
                 )
             }
+            ExerciseHistoryIntensityFilterRow(
+                selected = detail.intensityFilter,
+                enabled = hasHistoryOrLive,
+                onSelect = onSelectIntensityFilter,
+            )
             if (emptyState != null) {
                 SuggestionRow(
                     title = emptyState.title,
                     subtitle = emptyState.subtitle,
                     badge = if (detail.totalEntries == 0) "New" else "Filter",
                 )
-            } else if (viewMode == ExerciseHistoryViewMode.BirdsEye) {
-                ExerciseHistoryBirdsEyeTable(
-                    entries = detail.entries,
-                    sortOrder = birdsEyeSortOrder,
-                    onToggleSortOrder = onToggleBirdsEyeSortOrder,
-                )
+            }
+            if (viewMode == ExerciseHistoryViewMode.BirdsEye) {
+                if (detail.entries.isNotEmpty() || liveExercise != null) {
+                    ExerciseHistoryBirdsEyeTable(
+                        entries = detail.entries,
+                        sortOrder = birdsEyeSortOrder,
+                        onToggleSortOrder = onToggleBirdsEyeSortOrder,
+                        liveExercise = liveExercise,
+                        showRowIntensityLabels = detail.intensityFilter == ExerciseIntensityFilter.ALL,
+                    )
+                }
             } else {
                 detail.entries.forEach { entry ->
                     ExerciseHistoryEntryCard(entry = entry)
+                }
+                if (liveExercise != null) {
+                    ExerciseHistoryLiveEntryCard(
+                        liveExercise = liveExercise,
+                        entries = detail.entries,
+                    )
                 }
             }
             OutlinedButton(
@@ -19308,20 +19344,19 @@ private fun ExerciseHistoryEntryCard(entry: dev.toastlabs.toastlift.data.Exercis
             val prCount = entry.workingSets.sumOf { set ->
                 listOf(set.isRepPr, set.isWeightPr, set.isVolumePr).count { it }
             }
-            if (prCount > 0 || entry.lastSetRepsInReserve != null) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    if (prCount > 0) {
-                        MiniTag("$prCount personal record${if (prCount == 1) "" else "s"}", accent = MaterialTheme.colorScheme.tertiaryContainer)
-                    }
-                    entry.lastSetRepsInReserve?.let {
-                        MiniTag("RIR ${formatRirLabel(it)}", accent = MaterialTheme.colorScheme.primaryContainer)
-                    }
-                    entry.lastSetRpe?.let {
-                        MiniTag("RPE ${formatRpeLabel(it)}", accent = MaterialTheme.colorScheme.secondaryContainer)
-                    }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                MiniTag(entry.intensityCategory.label, accent = MaterialTheme.colorScheme.surfaceVariant)
+                if (prCount > 0) {
+                    MiniTag("$prCount personal record${if (prCount == 1) "" else "s"}", accent = MaterialTheme.colorScheme.tertiaryContainer)
+                }
+                entry.lastSetRepsInReserve?.let {
+                    MiniTag("RIR ${formatRirLabel(it)}", accent = MaterialTheme.colorScheme.primaryContainer)
+                }
+                entry.lastSetRpe?.let {
+                    MiniTag("RPE ${formatRpeLabel(it)}", accent = MaterialTheme.colorScheme.secondaryContainer)
                 }
             }
             Text("Working sets", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
@@ -19373,6 +19408,76 @@ private fun ExerciseHistoryEntryCard(entry: dev.toastlabs.toastlift.data.Exercis
                 valueFontWeight = FontWeight.Medium,
                 compactValues = true,
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ExerciseHistoryLiveEntryCard(
+    liveExercise: SessionExercise,
+    entries: List<dev.toastlabs.toastlift.data.ExerciseHistoryEntry>,
+) {
+    val liveRow = remember(liveExercise, entries) {
+        buildExerciseHistoryLiveRow(liveExercise = liveExercise, entries = entries)
+    }
+    val orderedSets = remember(liveExercise) {
+        liveExercise.sets.sortedBy { it.setNumber }
+    }
+    val accent = MaterialTheme.colorScheme.primary
+    FeatureCard(
+        containerColor = accent.copy(alpha = 0.08f).compositeOver(MaterialTheme.colorScheme.surface),
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Current workout",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                MiniTag("LIVE", accent = MaterialTheme.colorScheme.primaryContainer)
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                MiniTag(liveRow.intensityCategory.label, accent = MaterialTheme.colorScheme.surfaceVariant)
+                if (liveRow.isModifiedFromPrescription) {
+                    MiniTag("Edited", accent = MaterialTheme.colorScheme.secondaryContainer)
+                }
+                liveRow.deltaLabel?.let { delta ->
+                    MiniTag("vs last: $delta", accent = MaterialTheme.colorScheme.tertiaryContainer)
+                }
+            }
+            Text("Current sets", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+            orderedSets.forEach { set ->
+                val resolvedWeight = set.weight.trim().toDoubleOrNull()
+                    ?: set.recommendedWeight.trim().toDoubleOrNull()
+                val resolvedReps = set.reps.trim().toIntOrNull()
+                    ?: set.recommendedReps
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    LeadingBadge(label = set.setNumber.toString())
+                    Text(
+                        buildString {
+                            append(resolvedReps?.toString() ?: "--")
+                            append(" reps")
+                            resolvedWeight?.takeIf { it > 0.0 }?.let {
+                                append(" x ")
+                                append(formatBirdsEyeWeightValue(it))
+                                append(" lb")
+                            }
+                            if (set.completed) {
+                                append(" · Done")
+                            }
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
         }
     }
 }
