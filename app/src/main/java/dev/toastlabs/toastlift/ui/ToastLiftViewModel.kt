@@ -3952,18 +3952,47 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
 
     fun updateActiveSessionIntensityCategory(category: ExerciseIntensityCategory) {
         val session = uiState.activeSession ?: return
+        val previousCategory = session.resolvedIntensityCategory()
         if (
             session.intensityCategory == category &&
             session.exercises.all { it.intensityCategory == category }
         ) {
             return
         }
-        val updatedSession = session.withIntensityCategory(category)
-        uiState = uiState.copy(activeSession = updatedSession)
+        val immediateSession = session.withIntensityCategory(category)
+        uiState = uiState.copy(activeSession = immediateSession)
         persistActiveSessionState(
-            session = updatedSession,
+            session = immediateSession,
             selectedExerciseIndex = uiState.activeSessionExerciseIndex,
         )
+
+        val sessionStartedAtUtc = session.startedAtUtc
+        viewModelScope.launch(Dispatchers.IO) {
+            val profile = container.userRepository.loadProfile()
+            val history = container.generatorRepository.loadHistoricalSetsForRecommendations()
+            val currentSession = uiState.activeSession ?: return@launch
+            if (currentSession.startedAtUtc != sessionStartedAtUtc) return@launch
+            if (currentSession.resolvedIntensityCategory() != category) return@launch
+
+            val represcribed = represcribeActiveSessionForIntensityCategory(
+                session = currentSession,
+                previousCategory = previousCategory,
+                targetCategory = category,
+                profile = profile,
+                history = history,
+                detailLookup = { exerciseId -> container.catalogRepository.getExerciseDetail(exerciseId) },
+                prescriptionEngine = exercisePrescriptionEngine,
+            )
+            val latestSession = uiState.activeSession ?: return@launch
+            if (latestSession.startedAtUtc != sessionStartedAtUtc) return@launch
+            if (latestSession.resolvedIntensityCategory() != category) return@launch
+
+            uiState = uiState.copy(activeSession = represcribed)
+            persistActiveSessionState(
+                session = represcribed,
+                selectedExerciseIndex = uiState.activeSessionExerciseIndex,
+            )
+        }
     }
 
     fun saveManualTemplate() {
@@ -7595,6 +7624,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
                         exercise = exercise,
                         profile = profile,
                         history = history,
+                        intensityCategory = reusableWorkout.resolvedIntensityCategory(),
                     )
                 }
             }
@@ -7932,6 +7962,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
             exercise = exercise,
             profile = profile,
             history = history,
+            intensityCategory = intensityCategory,
         )
         return SessionExercise(
             exerciseId = exercise.exerciseId,
@@ -7966,6 +7997,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
         exercise: WorkoutExercise,
         profile: UserProfile?,
         history: List<dev.toastlabs.toastlift.data.HistoricalExerciseSet>,
+        intensityCategory: ExerciseIntensityCategory = ExerciseIntensityCategory.STANDARD,
     ): WorkoutExercise {
         val baseExercise = exercise.copy(
             startingSets = emptyList(),
@@ -7975,6 +8007,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
             exercise = baseExercise,
             profile = profile,
             history = history,
+            intensityCategory = intensityCategory,
         )
         return baseExercise.copy(
             sets = prescription.setCount,
@@ -7988,6 +8021,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
         exercise: WorkoutExercise,
         profile: UserProfile?,
         history: List<dev.toastlabs.toastlift.data.HistoricalExerciseSet>,
+        intensityCategory: ExerciseIntensityCategory = ExerciseIntensityCategory.STANDARD,
     ): dev.toastlabs.toastlift.data.ExercisePrescription {
         val detail = container.catalogRepository.getExerciseDetail(exercise.exerciseId)
         return exercisePrescriptionEngine.prescribe(
@@ -7998,6 +8032,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
                 history = history,
                 plannedLoadTarget = exercise.suggestedWeight,
                 plannedSetCount = exercise.sets,
+                intensityCategory = intensityCategory,
             ),
         )
     }
@@ -8050,4 +8085,129 @@ internal fun defaultExerciseHistoryIntensityFilter(
     val liveExercise = activeSession?.exercises?.firstOrNull { it.exerciseId == exerciseId }
         ?: return ExerciseIntensityFilter.ALL
     return liveExercise.intensityCategory.toHistoryFilter()
+}
+
+
+internal fun represcribeActiveSessionForIntensityCategory(
+    session: ActiveSession,
+    previousCategory: ExerciseIntensityCategory,
+    targetCategory: ExerciseIntensityCategory,
+    profile: UserProfile?,
+    history: List<dev.toastlabs.toastlift.data.HistoricalExerciseSet>,
+    detailLookup: (Long) -> ExerciseDetail?,
+    prescriptionEngine: dev.toastlabs.toastlift.data.ExercisePrescriptionEngine = dev.toastlabs.toastlift.data.ExercisePrescriptionEngine(),
+): ActiveSession {
+    if (previousCategory == targetCategory) {
+        return session.withIntensityCategory(targetCategory)
+    }
+    val updatedExercises = session.exercises.map { exercise ->
+        if (exercise.workUnits.isNotEmpty() || exercise.sets.isEmpty() || exercise.sets.all { it.completed }) {
+            return@map exercise.copy(intensityCategory = targetCategory)
+        }
+        val baseRepRange = exercise.sets.firstOrNull { !it.completed }?.targetReps
+            ?.takeIf { it.isNotBlank() }
+            ?: exercise.sets.firstOrNull()?.targetReps.orEmpty()
+        val shiftedRepRange = shiftRepRangeBetweenIntensities(
+            repRange = baseRepRange,
+            from = previousCategory,
+            to = targetCategory,
+        )
+        val shiftedRestSeconds = shiftRestBetweenIntensities(
+            restSeconds = exercise.restSeconds,
+            from = previousCategory,
+            to = targetCategory,
+        )
+        val workoutExercise = WorkoutExercise(
+            exerciseId = exercise.exerciseId,
+            name = exercise.name,
+            bodyRegion = exercise.bodyRegion,
+            targetMuscleGroup = exercise.targetMuscleGroup,
+            equipment = exercise.equipment,
+            sets = exercise.sets.size,
+            repRange = shiftedRepRange,
+            restSeconds = shiftedRestSeconds,
+            rationale = "",
+            suggestedWeight = null,
+            overloadStrategy = null,
+        )
+        val prescription = prescriptionEngine.prescribe(
+            dev.toastlabs.toastlift.data.ExercisePrescriptionRequest(
+                workoutExercise = workoutExercise,
+                exerciseDetail = detailLookup(exercise.exerciseId),
+                profile = profile,
+                history = history,
+                plannedLoadTarget = null,
+                plannedSetCount = exercise.sets.size,
+                intensityCategory = targetCategory,
+            ),
+        )
+        val newRecommendedWeight = dev.toastlabs.toastlift.data.formatRecommendedWeight(prescription.recommendedWeight)
+        val newInitialReps = prescription.recommendedRepCount?.toString()
+            ?: prescription.repRange.substringBefore('-').trim().ifBlank { prescription.repRange.trim() }
+
+        exercise.copy(
+            intensityCategory = targetCategory,
+            restSeconds = shiftedRestSeconds,
+            sets = exercise.sets.map { set ->
+                if (set.completed) {
+                    set
+                } else {
+                    val weightUnmodified = set.weight.isBlank() || set.weight.trim() == set.recommendedWeight.trim()
+                    val previousDefaultReps = set.recommendedReps?.toString()
+                        ?: set.targetReps.substringBefore('-').trim()
+                    val repsUnmodified = set.reps.isBlank() || set.reps.trim() == previousDefaultReps
+                    set.copy(
+                        targetReps = prescription.repRange,
+                        recommendedReps = prescription.recommendedRepCount,
+                        recommendedWeight = newRecommendedWeight,
+                        weight = if (weightUnmodified) newRecommendedWeight else set.weight,
+                        reps = if (repsUnmodified) newInitialReps else set.reps,
+                        recommendationSource = prescription.source,
+                        recommendationConfidence = prescription.confidence,
+                    )
+                }
+            },
+        )
+    }
+    return session.copy(
+        intensityCategory = targetCategory,
+        exercises = updatedExercises,
+    )
+}
+
+internal fun shiftRepRangeBetweenIntensities(
+    repRange: String,
+    from: ExerciseIntensityCategory,
+    to: ExerciseIntensityCategory,
+): String {
+    val start = repRange.substringBefore('-').trim().toIntOrNull() ?: return repRange
+    val end = repRange.substringAfter('-', missingDelimiterValue = repRange).trim().toIntOrNull() ?: start
+    val offset = intensityRepOffset(to) - intensityRepOffset(from)
+    if (offset == 0) return repRange
+    val newStart = (minOf(start, end) + offset).coerceAtLeast(3)
+    val newEnd = (maxOf(start, end) + offset).coerceAtLeast(newStart)
+    return if (newStart == newEnd) "$newStart" else "$newStart-$newEnd"
+}
+
+private fun intensityRepOffset(category: ExerciseIntensityCategory): Int = when (category) {
+    ExerciseIntensityCategory.HEAVY -> -2
+    ExerciseIntensityCategory.STANDARD -> 0
+    ExerciseIntensityCategory.HIGH_REPS -> 2
+}
+
+internal fun shiftRestBetweenIntensities(
+    restSeconds: Int,
+    from: ExerciseIntensityCategory,
+    to: ExerciseIntensityCategory,
+): Int {
+    if (restSeconds <= 0 || from == to) return restSeconds
+    val multiplier = intensityRestMultiplier(to) / intensityRestMultiplier(from)
+    val scaled = (restSeconds * multiplier / 5.0).roundToInt() * 5
+    return scaled.coerceIn(30, 240)
+}
+
+private fun intensityRestMultiplier(category: ExerciseIntensityCategory): Double = when (category) {
+    ExerciseIntensityCategory.HEAVY -> 1.2
+    ExerciseIntensityCategory.STANDARD -> 1.0
+    ExerciseIntensityCategory.HIGH_REPS -> 0.85
 }

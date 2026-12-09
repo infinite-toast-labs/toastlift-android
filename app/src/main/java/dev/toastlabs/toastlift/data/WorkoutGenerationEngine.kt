@@ -181,6 +181,10 @@ data class HistoricalExerciseSet(
     val setNumber: Int? = null,
     val effortAppliesToSet: Boolean = true,
     val workUnitValues: Map<String, String> = emptyMap(),
+    val intensityCategory: ExerciseIntensityCategory = ExerciseIntensityCategory.STANDARD,
+    val setCompletedAtUtc: Instant? = null,
+    val performedWorkoutId: Long? = null,
+    val exerciseSortOrder: Int? = null,
 )
 
 enum class IntensityPrescriptionIntent {
@@ -208,6 +212,89 @@ internal fun intensityPrescriptionIntentForFocusKey(focusKey: String?): Intensit
         -> IntensityPrescriptionIntent.HIGH_REPS
 
         else -> IntensityPrescriptionIntent.STANDARD
+    }
+}
+
+internal fun IntensityPrescriptionIntent.toExerciseIntensityCategory(): ExerciseIntensityCategory = when (this) {
+    IntensityPrescriptionIntent.HEAVY -> ExerciseIntensityCategory.HEAVY
+    IntensityPrescriptionIntent.HIGH_REPS -> ExerciseIntensityCategory.HIGH_REPS
+    IntensityPrescriptionIntent.STANDARD -> ExerciseIntensityCategory.STANDARD
+}
+
+internal fun ExerciseIntensityCategory.toPrescriptionIntent(): IntensityPrescriptionIntent = when (this) {
+    ExerciseIntensityCategory.HEAVY -> IntensityPrescriptionIntent.HEAVY
+    ExerciseIntensityCategory.HIGH_REPS -> IntensityPrescriptionIntent.HIGH_REPS
+    ExerciseIntensityCategory.STANDARD -> IntensityPrescriptionIntent.STANDARD
+}
+
+/**
+ * Smoothly tapers Epley above 12 reps so high-rep sets remain monotonic without
+ * exaggerating estimated 1RM at 15-20+ reps.
+ */
+internal fun effectiveEpleyReps(reps: Double): Double {
+    val clamped = reps.coerceAtLeast(1.0)
+    return if (clamped <= 12.0) clamped else 12.0 + ((clamped - 12.0) * 0.65)
+}
+
+internal fun estimatedOneRepMax(weight: Double, reps: Int, rir: Int? = null): Double {
+    val reserve = rir?.coerceIn(0, 4)?.toDouble() ?: 0.0
+    val effective = effectiveEpleyReps(reps.toDouble() + reserve)
+    return weight * (1.0 + (effective / 30.0))
+}
+
+internal fun convertLoadAcrossRepTargets(
+    anchorWeight: Double,
+    anchorReps: Double,
+    targetReps: Double,
+): Double {
+    val ratio = (1.0 + (effectiveEpleyReps(anchorReps) / 30.0)) /
+        (1.0 + (effectiveEpleyReps(targetReps) / 30.0))
+    return anchorWeight * ratio.coerceIn(0.70, 1.30)
+}
+
+internal fun filterWorkingHistoricalSets(sets: List<HistoricalExerciseSet>): List<HistoricalExerciseSet> {
+    if (sets.size <= 1) return sets
+    val peakWeight = sets.mapNotNull { it.weight?.takeIf { w -> w > 0.0 } }.maxOrNull() ?: return sets
+    val working = sets.filter { set ->
+        val w = set.weight
+        w == null || w >= peakWeight * 0.80
+    }
+    return working.ifEmpty { sets }
+}
+
+internal fun laneTargetRir(intent: IntensityPrescriptionIntent, goal: String?): Int = when (intent) {
+    IntensityPrescriptionIntent.HEAVY -> 2
+    IntensityPrescriptionIntent.HIGH_REPS -> 1
+    IntensityPrescriptionIntent.STANDARD -> when (goal) {
+        "Conditioning", "Fat Loss" -> 3
+        else -> 2
+    }
+}
+
+internal fun computeEffectiveRepRangeForStepEconomics(
+    baseRange: IntRange,
+    anchorWeight: Double?,
+    increment: Double,
+    intent: IntensityPrescriptionIntent,
+): Pair<IntRange, Boolean> {
+    if (anchorWeight == null || anchorWeight <= 0.0 || increment <= 0.0) {
+        return baseRange to false
+    }
+    val relativeStep = increment / anchorWeight
+    if (relativeStep <= 0.08) {
+        return baseRange to false
+    }
+    val neededTop = baseRange.first + ceil((30.0 + baseRange.first) * relativeStep).toInt()
+    val maxTop = if (intent == IntensityPrescriptionIntent.HEAVY) {
+        min(baseRange.last + 4, 14)
+    } else {
+        min(baseRange.last + 6, 20)
+    }
+    val extendedTop = neededTop.coerceIn(baseRange.last, maxTop)
+    return if (extendedTop > baseRange.last) {
+        (baseRange.first..extendedTop) to true
+    } else {
+        baseRange to false
     }
 }
 
@@ -530,18 +617,33 @@ private data class MovementBalance(
 
 private data class ExercisePerformance(
     val exposureCount: Int,
+    val laneCategory: ExerciseIntensityCategory,
+    val usingCrossLaneAnchor: Boolean,
+    val crossLaneActive: Boolean,
     val stableTrainingMax: Double?,
+    val latestWorkingWeight: Double?,
     val recentBestWeight: Double?,
     val recentBestEstimated1Rm: Double?,
     val latestTargetRange: IntRange?,
     val latestAverageReps: Double?,
+    val latestTopSetReps: Int?,
     val latestMinimumReps: Int?,
+    val latestTotalWorkingReps: Int,
+    val latestRir: Int?,
+    val targetRir: Int,
     val latestCompletedAllTargets: Boolean,
     val latestAtTopOfRange: Boolean,
     val latestEffortWasEasy: Boolean,
     val latestMissedTargets: Boolean,
+    val effortCreepDetected: Boolean,
+    val rirImproved: Boolean,
+    val restCreepDetected: Boolean,
+    val densityImproved: Boolean,
+    val heavyPreFatigue: Boolean,
+    val baselinePriorSynergistSets: Double?,
     val inactivityDays: Long,
     val plateauState: PlateauState,
+    val relativeTrendPercent: Double,
     val confidenceScore: Double,
 )
 
@@ -679,11 +781,17 @@ class WorkoutGenerationFacade(
             )
         }
 
-        val prescribed = selected.map { evaluation ->
-            prescribeExercise(
+        val prescribed = mutableListOf<PrescribedExercise>()
+        selected.forEach { evaluation ->
+            val priorPlannedSynergistSets = countPriorPlannedSynergistSets(
+                candidate = evaluation.exercise,
+                alreadyPrescribed = prescribed,
+            )
+            prescribed += prescribeExercise(
                 request = signalRequest,
                 evaluation = evaluation,
                 muscleState = evaluation.targetMuscleState,
+                priorPlannedSynergistSets = priorPlannedSynergistSets,
             )
         }
 
@@ -876,7 +984,13 @@ class WorkoutGenerationFacade(
             val slotKind = resolveSlotKind(selected.size, desiredCount)
             val ranked = remaining.map { result ->
                 val candidate = result.exercise
-                val performance = buildPerformanceProfile(candidate.id, request.history, request.nowUtc)
+                val performance = buildPerformanceProfile(
+                    exerciseId = candidate.id,
+                    history = request.history,
+                    nowUtc = request.nowUtc,
+                    intensityIntent = request.intensityIntent,
+                    goal = request.profile.goal,
+                )
                 val targetMuscleState = muscleIndex[candidate.targetMuscleGroup]
                     ?: MuscleState(
                         muscle = candidate.targetMuscleGroup,
@@ -942,7 +1056,13 @@ class WorkoutGenerationFacade(
             val match = remaining.firstOrNull { it.exercise.id == forcedId } ?: continue
             val candidate = match.exercise
             val slotKind = resolveSlotKind(selected.size, desiredCount)
-            val performance = buildPerformanceProfile(candidate.id, request.history, request.nowUtc)
+            val performance = buildPerformanceProfile(
+                    exerciseId = candidate.id,
+                    history = request.history,
+                    nowUtc = request.nowUtc,
+                    intensityIntent = request.intensityIntent,
+                    goal = request.profile.goal,
+                )
             val targetMuscleState = muscleIndex[candidate.targetMuscleGroup]
                 ?: MuscleState(
                     muscle = candidate.targetMuscleGroup,
@@ -967,7 +1087,13 @@ class WorkoutGenerationFacade(
             val slotKind = resolveSlotKind(selected.size, desiredCount)
             val ranked = remaining.map { result ->
                 val candidate = result.exercise
-                val performance = buildPerformanceProfile(candidate.id, request.history, request.nowUtc)
+                val performance = buildPerformanceProfile(
+                    exerciseId = candidate.id,
+                    history = request.history,
+                    nowUtc = request.nowUtc,
+                    intensityIntent = request.intensityIntent,
+                    goal = request.profile.goal,
+                )
                 val targetMuscleState = muscleIndex[candidate.targetMuscleGroup]
                     ?: MuscleState(
                         muscle = candidate.targetMuscleGroup,
@@ -1069,7 +1195,21 @@ class WorkoutGenerationFacade(
                 scaledPreferenceDelta < 0.0 -> scaledPreferenceDelta * abs(RECOMMEND_LESS_OFTEN_PENALTY)
                 else -> 0.0
             }
-        val repeatPenalty = buildRepeatPenalty(candidate.id, request.previousExerciseIds, request.history, request.nowUtc)
+        val intensitySelectionBias = intensitySelectionBiasScore(candidate, slotKind, request.intensityIntent)
+        val laneContinuityBonus = buildLaneContinuityBonus(
+            exerciseId = candidate.id,
+            previousExerciseIds = request.previousExerciseIds,
+            history = request.history,
+            nowUtc = request.nowUtc,
+            intensityIntent = request.intensityIntent,
+        )
+        val repeatPenalty = buildRepeatPenalty(
+            exerciseId = candidate.id,
+            previousExerciseIds = request.previousExerciseIds,
+            history = request.history,
+            nowUtc = request.nowUtc,
+            intensityIntent = request.intensityIntent,
+        )
         val duplicatePenalty = selected.count { it.exercise.targetMuscleGroup == candidate.targetMuscleGroup } * 70.0
         val patternPenalty = selected.count { current ->
             current.exercise.movementPatterns.intersect(candidate.movementPatterns.toSet()).isNotEmpty()
@@ -1083,6 +1223,8 @@ class WorkoutGenerationFacade(
             musclePriority +
             movementBoost +
             continuityBoost +
+            laneContinuityBonus +
+            intensitySelectionBias +
             plateauBoost +
             proficiencyFit +
             preferenceBoost +
@@ -1123,20 +1265,39 @@ class WorkoutGenerationFacade(
         request: WorkoutGenerationRequest,
         evaluation: CandidateEvaluation,
         muscleState: MuscleState,
+        priorPlannedSynergistSets: Int = 0,
     ): PrescribedExercise {
         val goalProfile = config.goalProfiles[request.profile.goal] ?: config.goalProfiles.getValue("General Fitness")
         val workUnitPrescription = prescribeWorkUnits(evaluation.exercise, request.history)
         val isWorkUnitExercise = workUnitPrescription != null
+        val baseRepRange = adjustRepRangeForIntensity(
+            repRange = resolveRepRange(goalProfile, evaluation.slotKind, evaluation.exercise),
+            slotKind = evaluation.slotKind,
+            intent = request.intensityIntent,
+        )
+        val loadIncrement = equipmentIncrement(evaluation.exercise.equipment, request.profile.units)
+        val anchorWeightForStepEconomics = if (isWorkUnitExercise || normalizeValue(evaluation.exercise.equipment) == "bodyweight") {
+            null
+        } else {
+            evaluation.performance.latestWorkingWeight ?: evaluation.performance.recentBestWeight
+        }
+        val (repRange, usedExtendedRepBand) = computeEffectiveRepRangeForStepEconomics(
+            baseRange = baseRepRange,
+            anchorWeight = anchorWeightForStepEconomics,
+            increment = loadIncrement,
+            intent = request.intensityIntent,
+        )
+        val plannedPreFatigueTaxHigh = evaluation.performance.baselinePriorSynergistSets?.let { baseline ->
+            (priorPlannedSynergistSets - baseline) >= 6.0
+        } ?: false
         val progression = decideProgression(
             performance = evaluation.performance,
             muscleState = muscleState,
             goal = request.profile.goal,
             candidate = evaluation.exercise,
-        )
-        val repRange = adjustRepRangeForIntensity(
-            repRange = resolveRepRange(goalProfile, evaluation.slotKind, evaluation.exercise),
-            slotKind = evaluation.slotKind,
             intent = request.intensityIntent,
+            effectiveRepRange = repRange,
+            plannedPreFatigueTaxHigh = plannedPreFatigueTaxHigh,
         )
         val restSeconds = adjustRestForIntensity(
             restSeconds = resolveRest(goalProfile, evaluation.slotKind, evaluation.exercise),
@@ -1184,8 +1345,14 @@ class WorkoutGenerationFacade(
             )
         }
         val suggestedWeight = if (rawSuggestedWeight != null && request.programContext != null) {
+            // Avoid double-stacking program intensification on top of an already-applied INCREASE_LOAD jump.
+            val effectiveProgramMultiplier = if (progression == "INCREASE_LOAD" && request.programContext.loadMultiplier > 1.0) {
+                min(request.programContext.loadMultiplier, 1.05)
+            } else {
+                request.programContext.loadMultiplier
+            }
             roundToIncrement(
-                value = rawSuggestedWeight * request.programContext.loadMultiplier,
+                value = rawSuggestedWeight * effectiveProgramMultiplier,
                 equipment = evaluation.exercise.equipment,
                 units = request.profile.units,
             )
@@ -1203,13 +1370,36 @@ class WorkoutGenerationFacade(
                 IntensityPrescriptionIntent.HIGH_REPS -> append(" The day is biased toward higher reps with shorter rests and a little more accessory volume.")
                 IntensityPrescriptionIntent.STANDARD -> Unit
             }
+            if (usedExtendedRepBand) {
+                append(" Rep ceiling is extended to absorb the next weight jump smoothly.")
+            }
+            if (evaluation.performance.effortCreepDetected) {
+                append(" Holding load steady after last session hit failure with lower RIR-adjusted output.")
+            } else if (evaluation.performance.restCreepDetected) {
+                append(" Holding load steady to consolidate reps at tighter rest intervals.")
+            } else if (evaluation.performance.heavyPreFatigue && evaluation.performance.latestMissedTargets) {
+                append(" Holding load steady because last session's rep dip followed heavy pre-fatigue.")
+            } else if (evaluation.performance.densityImproved) {
+                append(" Faster inter-set recovery credited as density progress.")
+            }
             append(" ${progression.replace('_', ' ').lowercase().replaceFirstChar { it.uppercase() }} is the overload axis.")
         }
         val decisionTrace = buildList {
             add("slot=${evaluation.slotKind.name.lowercase()}")
             add("priority=${formatDecimal(muscleState.priorityScore)}")
             add("readiness=${formatPercent(muscleState.readinessScore)}")
+            add("lane=${evaluation.performance.laneCategory.storageKey.lowercase()}")
+            add("target_rir=${evaluation.performance.targetRir}")
             add("progression=${progression.lowercase()}")
+            if (evaluation.performance.usingCrossLaneAnchor) add("cross_lane_anchor=true")
+            if (evaluation.performance.crossLaneActive) add("cross_lane_active=true")
+            if (evaluation.performance.effortCreepDetected) add("effort_creep_guard=true")
+            if (evaluation.performance.restCreepDetected) add("rest_creep_guard=true")
+            if (evaluation.performance.rirImproved) add("rir_improved=true")
+            if (evaluation.performance.densityImproved) add("density_improved=true")
+            if (evaluation.performance.heavyPreFatigue && evaluation.performance.latestMissedTargets) add("pre_fatigue_protected=true")
+            if (plannedPreFatigueTaxHigh) add("planned_pre_fatigue_guard=true")
+            if (usedExtendedRepBand) add("step_economics=extended_rep_band")
             val preferenceBias = RecommendationBias.fromScoreDelta(evaluation.exercise.preferenceScoreDelta)
             if (preferenceBias != RecommendationBias.Neutral) {
                 val label = when (preferenceBias) {
@@ -1423,83 +1613,246 @@ class WorkoutGenerationFacade(
         exerciseId: Long,
         history: List<HistoricalExerciseSet>,
         nowUtc: Instant,
+        intensityIntent: IntensityPrescriptionIntent = IntensityPrescriptionIntent.STANDARD,
+        goal: String? = null,
     ): ExercisePerformance {
-        val sessions = history
+        val targetCategory = intensityIntent.toExerciseIntensityCategory()
+        val targetRir = laneTargetRir(intensityIntent, goal)
+        val allSessions = history
             .filter { it.exerciseId == exerciseId && it.hasLoggedRepSignal() }
             .groupBy { it.completedAtUtc }
             .toList()
             .sortedByDescending { it.first }
 
-        if (sessions.isEmpty()) {
+        if (allSessions.isEmpty()) {
             return ExercisePerformance(
                 exposureCount = 0,
+                laneCategory = targetCategory,
+                usingCrossLaneAnchor = false,
+                crossLaneActive = false,
                 stableTrainingMax = null,
+                latestWorkingWeight = null,
                 recentBestWeight = null,
                 recentBestEstimated1Rm = null,
                 latestTargetRange = null,
                 latestAverageReps = null,
+                latestTopSetReps = null,
                 latestMinimumReps = null,
+                latestTotalWorkingReps = 0,
+                latestRir = null,
+                targetRir = targetRir,
                 latestCompletedAllTargets = false,
                 latestAtTopOfRange = false,
                 latestEffortWasEasy = false,
                 latestMissedTargets = false,
+                effortCreepDetected = false,
+                rirImproved = false,
+                restCreepDetected = false,
+                densityImproved = false,
+                heavyPreFatigue = false,
+                baselinePriorSynergistSets = null,
                 inactivityDays = Long.MAX_VALUE,
                 plateauState = PlateauState.NEW_EXERCISE,
+                relativeTrendPercent = 0.0,
                 confidenceScore = 0.0,
             )
         }
 
-        val latest = sessions.first()
-        val latestRange = parseRepRange(latest.second.first().targetReps)
-        val latestReps = latest.second.mapNotNull { it.actualReps }
-        val latestMinReps = latestReps.minOrNull()
-        val latestAverageReps = latestReps.takeIf { it.isNotEmpty() }?.average()
-        val latestCompletedAllTargets = latestRange != null && latestMinReps != null && latestMinReps >= latestRange.first
-        val latestAtTopOfRange = latestRange != null && latestMinReps != null && latestMinReps >= latestRange.last
-        val latestEffortWasEasy = latest.second.first().lastSetRir?.let { it >= 3 } ?: latestAtTopOfRange
-        val latestMissedTargets = latestRange != null && latestMinReps != null && latestMinReps < latestRange.first
+        val sameLaneSessions = allSessions.filter { (_, sets) ->
+            sets.first().intensityCategory == targetCategory
+        }
+        val otherLaneSessions = allSessions.filter { (_, sets) ->
+            sets.first().intensityCategory != targetCategory
+        }
+        val usingCrossLaneAnchor = sameLaneSessions.isEmpty()
+        val activeSessions = if (usingCrossLaneAnchor) otherLaneSessions else sameLaneSessions
 
-        val e1rms = sessions.flatMap { (_, sets) ->
-            sets.mapNotNull { set ->
+        val latest = activeSessions.first()
+        val latestWorkingSets = filterWorkingHistoricalSets(latest.second)
+        val latestRange = parseRepRange(latestWorkingSets.firstOrNull()?.targetReps ?: latest.second.first().targetReps)
+        val latestReps = latestWorkingSets.mapNotNull { it.actualReps }
+        val latestMinReps = latestReps.minOrNull()
+        val latestTopSetReps = latestReps.maxOrNull()
+        val latestAverageReps = latestReps.takeIf { it.isNotEmpty() }?.average()
+        val latestTotalWorkingReps = latestReps.sum()
+        val latestWorkingWeight = latestWorkingSets
+            .mapNotNull { it.weight?.takeIf { w -> w > 0.0 } }
+            .maxOrNull()
+        val latestRir = latestWorkingSets.firstNotNullOfOrNull { it.lastSetRir }
+            ?: latest.second.firstNotNullOfOrNull { it.lastSetRir }
+
+        val latestCompletedAllTargets = latestRange != null &&
+            latestAverageReps != null &&
+            latestAverageReps >= latestRange.first.toDouble()
+        val latestAtTopOfRange = when {
+            latestRange == null || latestAverageReps == null || latestTopSetReps == null -> false
+            intensityIntent == IntensityPrescriptionIntent.HEAVY -> {
+                latestTopSetReps >= latestRange.last && latestAverageReps >= (latestRange.last - 0.5)
+            }
+            else -> {
+                latestAverageReps >= (latestRange.last - 0.5) && (latestMinReps ?: 0) >= latestRange.first
+            }
+        }
+        val latestEffortWasEasy = latestRir?.let { it >= targetRir } ?: latestAtTopOfRange
+        val latestMissedTargets = when {
+            latestRange == null || latestAverageReps == null -> false
+            intensityIntent == IntensityPrescriptionIntent.HEAVY -> {
+                (latestTopSetReps ?: 0) < latestRange.first || latestAverageReps < latestRange.first.toDouble()
+            }
+            else -> {
+                latestAverageReps < latestRange.first.toDouble()
+            }
+        }
+
+        // Compute RIR-adjusted working e1RM per session (no 0.92 deflation!)
+        val sessionScores = activeSessions.map { (_, sets) ->
+            sessionStrengthScore(sets)
+        }
+        val workingE1rms = activeSessions.flatMap { (_, sets) ->
+            val working = filterWorkingHistoricalSets(sets)
+            val sessionRir = working.firstNotNullOfOrNull { it.lastSetRir }
+            working.mapNotNull { set ->
                 val reps = set.actualReps ?: return@mapNotNull null
                 val weight = set.weight ?: return@mapNotNull null
                 if (reps <= 0 || weight <= 0.0) return@mapNotNull null
-                weight * (1.0 + reps / 30.0)
+                estimatedOneRepMax(weight = weight, reps = reps, rir = sessionRir)
             }
         }
-        val recentWeights = sessions.take(3).flatMap { it.second }.mapNotNull { it.weight }
-        val stableTrainingMax = e1rms.takeIf { it.isNotEmpty() }?.let { values ->
-            val recentAverage = values.take(6).average()
-            recentAverage * 0.92
-        }
-        val recentBestEstimated1Rm = e1rms.maxOrNull()
+        val recentWeights = activeSessions.take(3)
+            .flatMap { filterWorkingHistoricalSets(it.second) }
+            .mapNotNull { it.weight?.takeIf { w -> w > 0.0 } }
+        val stableTrainingMax = workingE1rms.takeIf { it.isNotEmpty() }?.take(6)?.average()
+        val recentBestEstimated1Rm = workingE1rms.maxOrNull()
         val recentBestWeight = recentWeights.maxOrNull()
-        val trendSlope = trendSlope(sessions)
-        val exposureCount = sessions.size
-        val inactivityDays = Duration.between(latest.first, nowUtc).toDays()
+
+        // Effort creep & RIR improvement against immediately preceding session in the same lane
+        val previous = activeSessions.getOrNull(1)
+        val previousWorkingSets = previous?.let { filterWorkingHistoricalSets(it.second) }.orEmpty()
+        val previousRir = previousWorkingSets.firstNotNullOfOrNull { it.lastSetRir }
+            ?: previous?.second?.firstNotNullOfOrNull { it.lastSetRir }
+        val previousAvgReps = previousWorkingSets.mapNotNull { it.actualReps }.takeIf { it.isNotEmpty() }?.average()
+        val previousWorkingWeight = previousWorkingSets.mapNotNull { it.weight?.takeIf { w -> w > 0.0 } }.maxOrNull()
+        val latestScore = sessionScores.firstOrNull()
+        val previousScore = sessionScores.getOrNull(1)
+
+        val effortCreepDetected = !usingCrossLaneAnchor &&
+            latestRir != null &&
+            previousRir != null &&
+            latestRir == 0 &&
+            previousRir > latestRir &&
+            latestScore != null &&
+            previousScore != null &&
+            latestScore < previousScore * 0.99
+
+        val rirImproved = !usingCrossLaneAnchor &&
+            latestRir != null &&
+            previousRir != null &&
+            latestRir >= previousRir + 1 &&
+            latestRir >= targetRir &&
+            latestWorkingWeight != null &&
+            previousWorkingWeight != null &&
+            latestWorkingWeight >= previousWorkingWeight - 0.05 &&
+            latestAverageReps != null &&
+            previousAvgReps != null &&
+            latestAverageReps >= previousAvgReps - 0.25
+
+        // Inter-set rest density & rest-creep detection from per-set completed_at_utc timestamps
+        val latestMedianRest = medianInterSetRestSeconds(latestWorkingSets)
+        val baselineRestValues = activeSessions.drop(1).take(4).mapNotNull { (_, sets) ->
+            medianInterSetRestSeconds(filterWorkingHistoricalSets(sets))
+        }
+        val baselineMedianRest = medianOfDoubles(baselineRestValues)
+        val restCreepDetected = !usingCrossLaneAnchor &&
+            latestMedianRest != null &&
+            baselineMedianRest != null &&
+            latestMedianRest >= baselineMedianRest * 1.45 &&
+            (latestMedianRest - baselineMedianRest) >= 45.0 &&
+            latestWorkingWeight != null &&
+            previousWorkingWeight != null &&
+            latestWorkingWeight <= previousWorkingWeight + 0.05
+
+        val densityImproved = !usingCrossLaneAnchor &&
+            intensityIntent == IntensityPrescriptionIntent.HIGH_REPS &&
+            latestMedianRest != null &&
+            baselineMedianRest != null &&
+            latestMedianRest <= baselineMedianRest * 0.80 &&
+            (baselineMedianRest - latestMedianRest) >= 20.0 &&
+            latestWorkingWeight != null &&
+            previousWorkingWeight != null &&
+            latestWorkingWeight >= previousWorkingWeight - 0.05 &&
+            latestAverageReps != null &&
+            previousAvgReps != null &&
+            latestAverageReps >= previousAvgReps - 0.25 &&
+            (latestRir == null || previousRir == null || latestRir >= previousRir)
+
+        // Intra-session pre-fatigue context from performedWorkoutId + exerciseSortOrder
+        val priorSynergistBySession = activeSessions.take(5).mapNotNull { (_, sets) ->
+            countPriorHistoricalSynergistSets(sets, history)
+        }
+        val latestPriorSynergistSets = countPriorHistoricalSynergistSets(latest.second, history)
+        val baselinePriorSynergistSets = medianOfDoubles(priorSynergistBySession.drop(1).map { it.toDouble() })
+            ?: priorSynergistBySession.firstOrNull()?.toDouble()
+        val heavyPreFatigue = !usingCrossLaneAnchor &&
+            latestPriorSynergistSets != null &&
+            baselinePriorSynergistSets != null &&
+            (latestPriorSynergistSets.toDouble() - baselinePriorSynergistSets) >= 4.0
+
+        // Rolling-window relative trend slope (percentage change, fixes all-time baseline + sign bug)
+        val relativeTrend = relativeTrendPercent(activeSessions)
+        val exposureCount = activeSessions.size
+        val sameLaneInactivityDays = Duration.between(latest.first, nowUtc).toDays().coerceAtLeast(0L)
+        val otherLaneInactivityDays = otherLaneSessions.firstOrNull()?.let {
+            Duration.between(it.first, nowUtc).toDays().coerceAtLeast(0L)
+        }
+        val crossLaneActive = !usingCrossLaneAnchor &&
+            sameLaneInactivityDays >= config.reentryDays &&
+            otherLaneInactivityDays != null &&
+            otherLaneInactivityDays < 14L
+        val effectiveInactivityDays = if (crossLaneActive && otherLaneInactivityDays != null) {
+            otherLaneInactivityDays
+        } else {
+            sameLaneInactivityDays
+        }
+
         val plateauState = when {
             exposureCount < 2 -> PlateauState.NEW_EXERCISE
             exposureCount < 4 -> PlateauState.LEARNING
-            trendSlope > 1.0 -> PlateauState.PROGRESSING
-            trendSlope < -1.0 -> PlateauState.REGRESSING
-            abs(trendSlope) < 0.35 -> PlateauState.STALLED
-            else -> PlateauState.PROGRESSING
+            relativeTrend >= 0.02 -> PlateauState.PROGRESSING
+            relativeTrend <= -0.025 -> PlateauState.REGRESSING
+            abs(relativeTrend) < 0.015 -> PlateauState.STALLED
+            relativeTrend > 0.0 -> PlateauState.PROGRESSING
+            else -> PlateauState.STALLED
         }
 
         return ExercisePerformance(
             exposureCount = exposureCount,
+            laneCategory = targetCategory,
+            usingCrossLaneAnchor = usingCrossLaneAnchor,
+            crossLaneActive = crossLaneActive,
             stableTrainingMax = stableTrainingMax,
+            latestWorkingWeight = latestWorkingWeight,
             recentBestWeight = recentBestWeight,
             recentBestEstimated1Rm = recentBestEstimated1Rm,
             latestTargetRange = latestRange,
             latestAverageReps = latestAverageReps,
+            latestTopSetReps = latestTopSetReps,
             latestMinimumReps = latestMinReps,
+            latestTotalWorkingReps = latestTotalWorkingReps,
+            latestRir = latestRir,
+            targetRir = targetRir,
             latestCompletedAllTargets = latestCompletedAllTargets,
             latestAtTopOfRange = latestAtTopOfRange,
             latestEffortWasEasy = latestEffortWasEasy,
             latestMissedTargets = latestMissedTargets,
-            inactivityDays = inactivityDays,
+            effortCreepDetected = effortCreepDetected,
+            rirImproved = rirImproved,
+            restCreepDetected = restCreepDetected,
+            densityImproved = densityImproved,
+            heavyPreFatigue = heavyPreFatigue,
+            baselinePriorSynergistSets = baselinePriorSynergistSets,
+            inactivityDays = effectiveInactivityDays,
             plateauState = plateauState,
+            relativeTrendPercent = relativeTrend,
             confidenceScore = clamp(exposureCount / 5.0, 0.0, 1.0),
         )
     }
@@ -1509,22 +1862,68 @@ class WorkoutGenerationFacade(
         muscleState: MuscleState,
         goal: String,
         candidate: GeneratorCatalogExercise,
+        intent: IntensityPrescriptionIntent,
+        effectiveRepRange: IntRange,
+        plannedPreFatigueTaxHigh: Boolean,
     ): String {
         if (performance.inactivityDays >= config.reentryDays) return "REGRESS_LOAD"
+        if (performance.usingCrossLaneAnchor) return "HOLD_STEADY"
         if (muscleState.readinessScore < config.lowReadinessFloor) return "HOLD_STEADY"
         if (muscleState.volumeStatus == GeneratorVolumeStatus.ABOVE_MRV) return "HOLD_STEADY"
-        if (performance.plateauState == PlateauState.STALLED && muscleState.weeklyStimulus < muscleState.mavHigh && muscleState.readinessScore > 0.65) {
+        if (performance.effortCreepDetected) return "HOLD_STEADY"
+        if (performance.restCreepDetected) return "HOLD_STEADY"
+        if (
+            performance.plateauState == PlateauState.STALLED &&
+            !performance.densityImproved &&
+            !performance.rirImproved &&
+            muscleState.weeklyStimulus < muscleState.mavHigh &&
+            muscleState.readinessScore > 0.65
+        ) {
             return "ADD_SET"
         }
-        if (performance.latestMissedTargets) return "REGRESS_LOAD"
+        if (performance.latestMissedTargets) {
+            return if (performance.heavyPreFatigue) "HOLD_STEADY" else "REGRESS_LOAD"
+        }
         if (candidate.equipment.equals("Bodyweight", ignoreCase = true) && performance.latestCompletedAllTargets && performance.latestEffortWasEasy) {
             return "ADD_REPS"
         }
-        if (performance.latestCompletedAllTargets && performance.latestEffortWasEasy && performance.latestAtTopOfRange && performance.stableTrainingMax != null) {
-            return "INCREASE_LOAD"
+
+        // Check load-jump readiness against the step-economics-adjusted ceiling when available.
+        val readyForLoadJump = if (performance.latestWorkingWeight != null && performance.latestAverageReps != null) {
+            val ceilingTarget = max(performance.latestTargetRange?.last ?: effectiveRepRange.last, effectiveRepRange.last)
+            val floorTarget = performance.latestTargetRange?.first ?: effectiveRepRange.first
+            val reachedCeiling = when (intent) {
+                IntensityPrescriptionIntent.HEAVY -> {
+                    (performance.latestTopSetReps ?: 0) >= ceilingTarget &&
+                        performance.latestAverageReps >= (ceilingTarget - 0.5)
+                }
+                else -> {
+                    performance.latestAverageReps >= (ceilingTarget - 0.5) &&
+                        (performance.latestMinimumReps ?: 0) >= floorTarget
+                }
+            }
+            performance.latestCompletedAllTargets && performance.latestEffortWasEasy && reachedCeiling
+        } else {
+            false
         }
-        if (performance.latestCompletedAllTargets && performance.latestEffortWasEasy) return "ADD_REPS"
-        if (goal == "Strength" && performance.plateauState == PlateauState.PROGRESSING && performance.stableTrainingMax != null) {
+
+        if (readyForLoadJump) {
+            return if (plannedPreFatigueTaxHigh) "ADD_REPS" else "INCREASE_LOAD"
+        }
+        if (
+            performance.latestCompletedAllTargets &&
+            (performance.latestEffortWasEasy || performance.rirImproved || performance.densityImproved)
+        ) {
+            return "ADD_REPS"
+        }
+        if (
+            goal == "Strength" &&
+            intent != IntensityPrescriptionIntent.HIGH_REPS &&
+            performance.plateauState == PlateauState.PROGRESSING &&
+            performance.latestWorkingWeight != null &&
+            performance.latestEffortWasEasy &&
+            !plannedPreFatigueTaxHigh
+        ) {
             return "INCREASE_LOAD"
         }
         return "HOLD_STEADY"
@@ -1647,23 +2046,52 @@ class WorkoutGenerationFacade(
         repRange: IntRange,
     ): Double? {
         if (normalizeValue(candidate.equipment) == "bodyweight") return null
-        val repTarget = (repRange.first + repRange.last) / 2.0
+        val anchorWeight = performance.latestWorkingWeight ?: performance.recentBestWeight ?: return null
+        val targetRepMid = (repRange.first + repRange.last) / 2.0
+        val anchorReps = performance.latestAverageReps
+            ?: performance.latestTargetRange?.let { (it.first + it.last) / 2.0 }
+            ?: targetRepMid
+
         val baseWeight = when {
-            performance.stableTrainingMax != null -> performance.stableTrainingMax / (1.0 + (repTarget / 30.0))
-            performance.recentBestWeight != null -> performance.recentBestWeight
-            else -> null
-        } ?: return null
+            performance.usingCrossLaneAnchor -> convertLoadAcrossRepTargets(
+                anchorWeight = anchorWeight,
+                anchorReps = anchorReps,
+                targetReps = targetRepMid,
+            )
+            performance.latestTargetRange != null &&
+                abs(targetRepMid - ((performance.latestTargetRange.first + performance.latestTargetRange.last) / 2.0)) >= 3.0 -> {
+                convertLoadAcrossRepTargets(
+                    anchorWeight = anchorWeight,
+                    anchorReps = anchorReps,
+                    targetReps = targetRepMid,
+                )
+            }
+            else -> anchorWeight
+        }
+
+        val increment = equipmentIncrement(candidate.equipment, request.profile.units)
+        val goalStep = config.loadIncreaseByGoal[request.profile.goal] ?: 0.02
+        val laneStep = when (request.intensityIntent) {
+            IntensityPrescriptionIntent.HEAVY -> max(goalStep, 0.025)
+            IntensityPrescriptionIntent.HIGH_REPS -> min(goalStep, 0.025)
+            IntensityPrescriptionIntent.STANDARD -> goalStep
+        }
 
         val adjusted = when (progression) {
-            "INCREASE_LOAD" -> baseWeight * (1.0 + (config.loadIncreaseByGoal[request.profile.goal] ?: 0.02))
+            "INCREASE_LOAD" -> baseWeight * (1.0 + laneStep)
             "REGRESS_LOAD" -> baseWeight * config.loadRegressionFactor
             else -> baseWeight
         }
-        return roundToIncrement(
+        val rounded = roundToIncrement(
             value = adjusted,
             equipment = candidate.equipment,
             units = request.profile.units,
         )
+        return when (progression) {
+            "INCREASE_LOAD" -> max(rounded, roundToIncrement(baseWeight + increment, candidate.equipment, request.profile.units))
+            "REGRESS_LOAD" -> min(rounded, baseWeight).coerceAtLeast(increment)
+            else -> rounded
+        }
     }
 
     private fun movementNeed(candidate: GeneratorCatalogExercise, movementBalance: MovementBalance): Double {
@@ -1700,21 +2128,67 @@ class WorkoutGenerationFacade(
         }
     }
 
+    private fun intensitySelectionBiasScore(
+        candidate: GeneratorCatalogExercise,
+        slotKind: SlotKind,
+        intent: IntensityPrescriptionIntent,
+    ): Double {
+        val classification = normalizeValue(candidate.classification)
+        val equipment = normalizeValue(candidate.equipment)
+        return when (intent) {
+            IntensityPrescriptionIntent.STANDARD -> 0.0
+            IntensityPrescriptionIntent.HEAVY -> when {
+                slotKind in setOf(SlotKind.PRIMARY, SlotKind.SECONDARY) &&
+                    classification.contains("compound") &&
+                    equipment in setOf("barbell", "trap bar", "machine", "dumbbell") -> 28.0
+                slotKind == SlotKind.PRIMARY && classification.contains("isolation") -> -18.0
+                else -> 0.0
+            }
+            IntensityPrescriptionIntent.HIGH_REPS -> when {
+                classification.contains("isolation") || equipment in setOf("cable", "machine") -> 24.0
+                slotKind in setOf(SlotKind.SUPPORT, SlotKind.ACCESSORY) && equipment in setOf("barbell", "trap bar") -> -12.0
+                else -> 0.0
+            }
+        }
+    }
+
+    private fun buildLaneContinuityBonus(
+        exerciseId: Long,
+        previousExerciseIds: Set<Long>,
+        history: List<HistoricalExerciseSet>,
+        nowUtc: Instant,
+        intensityIntent: IntensityPrescriptionIntent,
+    ): Double {
+        if (intensityIntent == IntensityPrescriptionIntent.STANDARD) return 0.0
+        if (exerciseId in previousExerciseIds) return 0.0
+        val targetCategory = intensityIntent.toExerciseIntensityCategory()
+        val latestSameLaneAt = history
+            .filter { it.exerciseId == exerciseId && it.hasHistoricalTrainingSignal() && it.intensityCategory == targetCategory }
+            .maxOfOrNull { it.completedAtUtc }
+            ?: return 0.0
+        val daysAgo = Duration.between(latestSameLaneAt, nowUtc).toDays()
+        return if (daysAgo in 5L..12L) 16.0 else 0.0
+    }
+
     private fun buildRepeatPenalty(
         exerciseId: Long,
         previousExerciseIds: Set<Long>,
         history: List<HistoricalExerciseSet>,
         nowUtc: Instant,
+        intensityIntent: IntensityPrescriptionIntent = IntensityPrescriptionIntent.STANDARD,
     ): Double {
         var penalty = if (exerciseId in previousExerciseIds) 75.0 else 0.0
-        val latestAt = history
-            .filter { it.exerciseId == exerciseId && it.hasHistoricalTrainingSignal() }
-            .maxOfOrNull { it.completedAtUtc }
-        if (latestAt != null) {
-            val daysAgo = Duration.between(latestAt, nowUtc).toDays()
+        val matchingSets = history.filter { it.exerciseId == exerciseId && it.hasHistoricalTrainingSignal() }
+        val latestSet = matchingSets.maxByOrNull { it.completedAtUtc }
+        if (latestSet != null) {
+            val daysAgo = Duration.between(latestSet.completedAtUtc, nowUtc).toDays()
+            val targetCategory = intensityIntent.toExerciseIntensityCategory()
+            val returningToSameIntensityLane = intensityIntent != IntensityPrescriptionIntent.STANDARD &&
+                latestSet.intensityCategory == targetCategory
             penalty += when {
                 daysAgo <= 2 -> 80.0
-                daysAgo <= 5 -> 45.0
+                returningToSameIntensityLane && daysAgo in 6L..10L -> 0.0
+                daysAgo <= 5 -> if (intensityIntent != IntensityPrescriptionIntent.STANDARD) 35.0 else 45.0
                 daysAgo <= 9 -> 20.0
                 else -> 0.0
             }
@@ -1903,31 +2377,112 @@ class WorkoutGenerationFacade(
         return listOfNotNull(value, unit).joinToString(" ")
     }
 
+    private fun equipmentIncrement(
+        equipment: String,
+        units: String,
+    ): Double {
+        val increments = if (units.equals("metric", ignoreCase = true)) config.metricRounding else config.imperialRounding
+        return increments[equipment] ?: increments.getValue("default")
+    }
+
     private fun roundToIncrement(
         value: Double,
         equipment: String,
         units: String,
     ): Double {
-        val increments = if (units.equals("metric", ignoreCase = true)) config.metricRounding else config.imperialRounding
-        val increment = increments[equipment] ?: increments.getValue("default")
+        val increment = equipmentIncrement(equipment, units)
         return round(value / increment) * increment
     }
 
-    private fun trendSlope(sessions: List<Pair<Instant, List<HistoricalExerciseSet>>>): Double {
-        val scores = sessions.map { (_, sets) ->
-            val loggedSets = sets.filter { it.hasLoggedRepSignal() }
-            val e1rm = loggedSets.mapNotNull { set ->
-                val reps = set.actualReps ?: return@mapNotNull null
-                val weight = set.weight ?: return@mapNotNull null
-                if (reps <= 0 || weight <= 0.0) return@mapNotNull null
-                weight * (1.0 + reps / 30.0)
-            }.averageOrNull()
-            e1rm ?: loggedSets.mapNotNull { it.actualReps?.toDouble() }.averageOrNull() ?: 0.0
+    private fun sessionStrengthScore(sets: List<HistoricalExerciseSet>): Double {
+        val workingSets = filterWorkingHistoricalSets(sets.filter { it.hasLoggedRepSignal() })
+        if (workingSets.isEmpty()) return 0.0
+        val sessionRir = workingSets.firstNotNullOfOrNull { it.lastSetRir }
+        val e1rms = workingSets.mapNotNull { set ->
+            val reps = set.actualReps ?: return@mapNotNull null
+            val weight = set.weight ?: return@mapNotNull null
+            if (reps <= 0 || weight <= 0.0) return@mapNotNull null
+            estimatedOneRepMax(weight = weight, reps = reps, rir = sessionRir)
         }
+        if (e1rms.isNotEmpty()) {
+            val top = e1rms.maxOrNull() ?: 0.0
+            val avg = e1rms.average()
+            return (top * 0.6) + (avg * 0.4)
+        }
+        return workingSets.mapNotNull { it.actualReps?.toDouble() }.averageOrNull() ?: 0.0
+    }
+
+    private fun relativeTrendPercent(sessions: List<Pair<Instant, List<HistoricalExerciseSet>>>): Double {
+        val scores = sessions.map { (_, sets) -> sessionStrengthScore(sets) }.filter { it > 0.0 }
         if (scores.size < 2) return 0.0
-        val recent = scores.take(min(3, scores.size)).average()
-        val older = scores.drop(min(3, scores.size)).takeIf { it.isNotEmpty() }?.average() ?: scores.last()
-        return recent - older
+        val recentWindowSize = min(3, max(1, scores.size / 2))
+        val recent = scores.take(recentWindowSize).average()
+        val prior = scores.drop(recentWindowSize).take(4).takeIf { it.isNotEmpty() }?.average() ?: scores.last()
+        if (prior <= 0.0) return 0.0
+        return (recent - prior) / prior
+    }
+
+    private fun medianInterSetRestSeconds(workingSets: List<HistoricalExerciseSet>): Double? {
+        val orderedTimes = workingSets
+            .sortedBy { it.setNumber ?: Int.MAX_VALUE }
+            .mapNotNull { it.setCompletedAtUtc }
+        if (orderedTimes.size < 2) return null
+        val gaps = orderedTimes.zipWithNext { prev, next ->
+            Duration.between(prev, next).seconds
+        }.filter { it in 20L..600L }.map { it.toDouble() }
+        return medianOfDoubles(gaps)
+    }
+
+    private fun medianOfDoubles(values: List<Double>): Double? {
+        if (values.isEmpty()) return null
+        val sorted = values.sorted()
+        val mid = sorted.size / 2
+        return if (sorted.size % 2 == 1) sorted[mid] else (sorted[mid - 1] + sorted[mid]) / 2.0
+    }
+
+    private fun countPriorHistoricalSynergistSets(
+        sessionSets: List<HistoricalExerciseSet>,
+        allHistory: List<HistoricalExerciseSet>,
+    ): Int? {
+        val sample = sessionSets.firstOrNull() ?: return null
+        val workoutId = sample.performedWorkoutId ?: return null
+        val sortOrder = sample.exerciseSortOrder ?: return null
+        val muscles = setOfNotNull(
+            sample.targetMuscleGroup?.takeIf { it.isNotBlank() }?.let(::normalizeValue),
+            sample.primeMover?.takeIf { it.isNotBlank() }?.let(::normalizeValue),
+        )
+        if (muscles.isEmpty()) return null
+        return allHistory.count { other ->
+            other.performedWorkoutId == workoutId &&
+                other.exerciseId != sample.exerciseId &&
+                other.hasLoggedRepSignal() &&
+                (other.exerciseSortOrder ?: Int.MAX_VALUE) < sortOrder &&
+                setOfNotNull(
+                    other.targetMuscleGroup?.takeIf { it.isNotBlank() }?.let(::normalizeValue),
+                    other.primeMover?.takeIf { it.isNotBlank() }?.let(::normalizeValue),
+                    other.secondaryMuscle?.takeIf { it.isNotBlank() }?.let(::normalizeValue),
+                ).any { it in muscles }
+        }
+    }
+
+    private fun countPriorPlannedSynergistSets(
+        candidate: GeneratorCatalogExercise,
+        alreadyPrescribed: List<PrescribedExercise>,
+    ): Int {
+        if (alreadyPrescribed.isEmpty()) return 0
+        val muscles = setOfNotNull(
+            candidate.targetMuscleGroup.takeIf { it.isNotBlank() }?.let(::normalizeValue),
+            candidate.primeMover?.takeIf { it.isNotBlank() }?.let(::normalizeValue),
+        )
+        if (muscles.isEmpty()) return 0
+        return alreadyPrescribed.sumOf { prior ->
+            val priorMuscles = setOfNotNull(
+                prior.exercise.targetMuscleGroup.takeIf { it.isNotBlank() }?.let(::normalizeValue),
+                prior.exercise.primeMover?.takeIf { it.isNotBlank() }?.let(::normalizeValue),
+                prior.exercise.secondaryMuscle?.takeIf { it.isNotBlank() }?.let(::normalizeValue),
+            )
+            if (priorMuscles.any { it in muscles }) prior.setCount else 0
+        }
     }
 
     private fun parseRepRange(raw: String): IntRange? {

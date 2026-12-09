@@ -458,7 +458,11 @@ class GeneratorRepository(
                     FROM exercise_planes_of_motion po
                     WHERE po.exercise_id = pe.exercise_id
                 ),
-                pw.completed_at_utc
+                pw.completed_at_utc,
+                COALESCE(pe.intensity_category, 'STANDARD'),
+                ps.completed_at_utc,
+                pw.performed_workout_id,
+                pe.sort_order
             FROM performed_workouts pw
             INNER JOIN performed_exercises pe ON pe.performed_workout_id = pw.performed_workout_id
             INNER JOIN performed_sets ps ON ps.performed_exercise_id = pe.performed_exercise_id
@@ -491,6 +495,10 @@ class GeneratorRepository(
                 val workUnitValues: Map<String, String>,
                 val movementPatterns: List<String>,
                 val planesOfMotion: List<String>,
+                val intensityCategory: ExerciseIntensityCategory,
+                val setCompletedAtUtc: Instant?,
+                val performedWorkoutId: Long,
+                val exerciseSortOrder: Int,
             )
 
             val rows = buildList {
@@ -523,6 +531,12 @@ class GeneratorRepository(
                             workUnitValues = decodeWorkUnitValues(cursor.getStringOrNull(19)),
                             movementPatterns = cursor.getStringOrNull(20).splitPipe(),
                             planesOfMotion = cursor.getStringOrNull(21).splitPipe(),
+                            intensityCategory = parseExerciseIntensityCategory(cursor.getStringOrNull(23)),
+                            setCompletedAtUtc = cursor.getStringOrNull(24)?.let { raw ->
+                                runCatching { Instant.parse(raw) }.getOrNull()
+                            },
+                            performedWorkoutId = cursor.getLong(25),
+                            exerciseSortOrder = cursor.getInt(26),
                         ),
                     )
                 }
@@ -555,6 +569,10 @@ class GeneratorRepository(
                     setNumber = row.setNumber,
                     effortAppliesToSet = row.setNumber == maxLoggedSetByExerciseSession[row.performedExerciseId],
                     workUnitValues = row.workUnitValues,
+                    intensityCategory = row.intensityCategory,
+                    setCompletedAtUtc = row.setCompletedAtUtc,
+                    performedWorkoutId = row.performedWorkoutId,
+                    exerciseSortOrder = row.exerciseSortOrder,
                 )
             }
         }
