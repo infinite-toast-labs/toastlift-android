@@ -17,6 +17,8 @@ import dev.toastlabs.toastlift.MainActivity
 import dev.toastlabs.toastlift.ToastLiftApplication
 import dev.toastlabs.toastlift.config.AppFeatureConfig
 import dev.toastlabs.toastlift.data.ActiveSession
+import dev.toastlabs.toastlift.data.parseExerciseIntensityCategory
+import dev.toastlabs.toastlift.data.parseOptionalExerciseIntensityCategory
 import dev.toastlabs.toastlift.data.DataEnvironment
 import dev.toastlabs.toastlift.data.ExerciseSummary
 import dev.toastlabs.toastlift.data.OnboardingDraft
@@ -667,6 +669,7 @@ private fun ActiveSession.toFixtureMap(): Map<String, Any?> =
         "locationModeId" to locationModeId,
         "startedAtUtc" to startedAtUtc,
         "focusKey" to focusKey,
+        "intensityCategory" to intensityCategory?.storageKey,
         "subtitle" to subtitle,
         "estimatedMinutes" to estimatedMinutes,
         "sessionFormat" to sessionFormat,
@@ -691,6 +694,7 @@ private fun SessionExercise.toFixtureMap(): Map<String, Any?> =
         "lastSetRepsInReserve" to lastSetRepsInReserve,
         "notes" to notes,
         "fruitIcon" to fruitIcon,
+        "intensityCategory" to intensityCategory.storageKey,
     )
 
 private fun SessionSet.toFixtureMap(): Map<String, Any?> =
@@ -731,6 +735,7 @@ private fun Map<*, *>.toActiveSession(): ActiveSession =
         locationModeId = this["locationModeId"].asLong(defaultValue = 1L),
         startedAtUtc = this["startedAtUtc"].asString(Instant.now().toString()),
         focusKey = this["focusKey"].asNullableString(),
+        intensityCategory = parseOptionalExerciseIntensityCategory(this["intensityCategory"].asNullableString()),
         subtitle = this["subtitle"].asString(),
         estimatedMinutes = this["estimatedMinutes"].asIntOrNull(),
         sessionFormat = this["sessionFormat"].asNullableString(),
@@ -761,6 +766,7 @@ private fun Map<*, *>.toSessionExercise(): SessionExercise =
         lastSetRepsInReserve = this["lastSetRepsInReserve"].asIntOrNull(),
         notes = this["notes"].asString(),
         fruitIcon = this["fruitIcon"].asNullableString(),
+        intensityCategory = parseExerciseIntensityCategory(this["intensityCategory"].asNullableString()),
     )
 
 private fun Map<*, *>.toSessionSet(): SessionSet =

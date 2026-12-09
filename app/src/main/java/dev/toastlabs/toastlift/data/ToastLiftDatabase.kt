@@ -13,7 +13,7 @@ class ToastLiftDatabase(
 ) {
     private val databaseName = "toastlift.db"
     private val assetName = "functional_fitness_workout_generator.sqlite"
-    private val appVersion = 22
+    private val appVersion = 23
 
     @Volatile
     private var database: SQLiteDatabase? = null
@@ -625,6 +625,7 @@ class ToastLiftDatabase(
                 location_mode_id INTEGER NOT NULL,
                 started_at_utc TEXT NOT NULL,
                 focus_key TEXT,
+                intensity_category TEXT,
                 subtitle TEXT NOT NULL DEFAULT '',
                 estimated_minutes INTEGER,
                 session_format TEXT
@@ -666,6 +667,12 @@ class ToastLiftDatabase(
             table = "abandoned_workouts",
             column = "accumulated_paused_seconds",
             definition = "INTEGER NOT NULL DEFAULT 0",
+        )
+        ensureColumn(
+            db = db,
+            table = "abandoned_workouts",
+            column = "intensity_category",
+            definition = "TEXT",
         )
         db.execSQL(
             """
@@ -764,6 +771,7 @@ class ToastLiftDatabase(
                 location_mode_id INTEGER NOT NULL,
                 started_at_utc TEXT NOT NULL,
                 focus_key TEXT,
+                intensity_category TEXT,
                 subtitle TEXT NOT NULL DEFAULT '',
                 estimated_minutes INTEGER,
                 session_format TEXT,
@@ -809,6 +817,12 @@ class ToastLiftDatabase(
             table = "active_workouts",
             column = "accumulated_paused_seconds",
             definition = "INTEGER NOT NULL DEFAULT 0",
+        )
+        ensureColumn(
+            db = db,
+            table = "active_workouts",
+            column = "intensity_category",
+            definition = "TEXT",
         )
         db.execSQL(
             """

@@ -2,6 +2,11 @@ package dev.toastlabs.toastlift.ui
 
 import dev.toastlabs.toastlift.data.ActiveSession
 import dev.toastlabs.toastlift.data.ExerciseDetail
+import dev.toastlabs.toastlift.data.ExerciseIntensityCategory
+import dev.toastlabs.toastlift.data.WorkoutPlan
+import dev.toastlabs.toastlift.data.parseOptionalExerciseIntensityCategory
+import dev.toastlabs.toastlift.data.resolvedIntensityCategory
+import dev.toastlabs.toastlift.data.withIntensityCategory
 import dev.toastlabs.toastlift.data.ExerciseSummary
 import dev.toastlabs.toastlift.data.SessionExercise
 import dev.toastlabs.toastlift.data.SessionSet
@@ -176,6 +181,81 @@ class ActiveSessionWorkoutDetailsTest {
         )
 
         assertEquals("High reps", activeSessionIntensityLabel(session))
+    }
+
+    @Test
+    fun activeSessionIntensityCategory_explicitSelectionOverridesFocusKeyAndUpdatesExercises() {
+        val started = session(
+            focusKey = "lower_strength",
+            exercises = listOf(
+                exercise(
+                    "Back Squat",
+                    sets = listOf(
+                        SessionSet(setNumber = 1, targetReps = "4-6", reps = "5", weight = "225", completed = true),
+                        SessionSet(setNumber = 2, targetReps = "4-6"),
+                    ),
+                ),
+                exercise(
+                    "Romanian Deadlift",
+                    sets = listOf(SessionSet(setNumber = 1, targetReps = "6-8")),
+                ),
+            ),
+        )
+
+        assertEquals(ExerciseIntensityCategory.HEAVY, started.resolvedIntensityCategory())
+
+        val switchedToHighRep = started.withIntensityCategory(ExerciseIntensityCategory.HIGH_REPS)
+        assertEquals("lower_strength", switchedToHighRep.focusKey)
+        assertEquals(ExerciseIntensityCategory.HIGH_REPS, switchedToHighRep.intensityCategory)
+        assertEquals(ExerciseIntensityCategory.HIGH_REPS, switchedToHighRep.resolvedIntensityCategory())
+        assertEquals("High Rep", activeSessionIntensityLabel(switchedToHighRep))
+        assertTrue(switchedToHighRep.exercises.all { it.intensityCategory == ExerciseIntensityCategory.HIGH_REPS })
+        assertTrue(switchedToHighRep.exercises.first().sets.first().completed)
+        assertEquals("225", switchedToHighRep.exercises.first().sets.first().weight)
+
+        val switchedToStandard = switchedToHighRep.withIntensityCategory(ExerciseIntensityCategory.STANDARD)
+        assertEquals(ExerciseIntensityCategory.STANDARD, switchedToStandard.resolvedIntensityCategory())
+        assertEquals("Standard", activeSessionIntensityLabel(switchedToStandard))
+        assertTrue(switchedToStandard.exercises.all { it.intensityCategory == ExerciseIntensityCategory.STANDARD })
+    }
+
+    @Test
+    fun workoutPlanResolvedIntensityCategory_usesExplicitManualSelectionAndDefaultsToStandard() {
+        assertEquals(ExerciseIntensityCategory.STANDARD, AppUiState().manualWorkoutIntensityCategory)
+
+        val manualHighRepPlan = WorkoutPlan(
+            title = "Custom Workout",
+            subtitle = "Manual builder • 60 min",
+            locationModeId = 1L,
+            estimatedMinutes = 60,
+            origin = "manual",
+            focusKey = null,
+            intensityCategory = ExerciseIntensityCategory.HIGH_REPS,
+            exercises = emptyList(),
+        )
+        assertEquals(ExerciseIntensityCategory.HIGH_REPS, manualHighRepPlan.resolvedIntensityCategory())
+
+        val legacyHeavyPlan = WorkoutPlan(
+            title = "Strength Day",
+            subtitle = "Generated",
+            locationModeId = 1L,
+            estimatedMinutes = 60,
+            origin = "generated",
+            focusKey = "lower_strength",
+            exercises = emptyList(),
+        )
+        assertEquals(ExerciseIntensityCategory.HEAVY, legacyHeavyPlan.resolvedIntensityCategory())
+    }
+
+    @Test
+    fun parseOptionalExerciseIntensityCategory_handlesNullAndValidValues() {
+        assertNull(parseOptionalExerciseIntensityCategory(null))
+        assertNull(parseOptionalExerciseIntensityCategory(""))
+        assertNull(parseOptionalExerciseIntensityCategory("UNKNOWN"))
+        assertEquals(ExerciseIntensityCategory.STANDARD, parseOptionalExerciseIntensityCategory("STANDARD"))
+        assertEquals(ExerciseIntensityCategory.HEAVY, parseOptionalExerciseIntensityCategory("heavy"))
+        assertEquals(ExerciseIntensityCategory.HIGH_REPS, parseOptionalExerciseIntensityCategory("HIGH_REPS"))
+        assertEquals(ExerciseIntensityCategory.HIGH_REPS, parseOptionalExerciseIntensityCategory("HIGH_REP"))
     }
 
     @Test
