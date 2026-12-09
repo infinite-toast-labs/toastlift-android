@@ -129,14 +129,32 @@ class ReviewEngine(private val programRepository: ProgramRepository) {
         var aheadCount = 0
         var flatCount = 0
         for ((exerciseId, target) in successCriteria.targetLifts) {
-            val bestWeight = history
+            val targetReps = Regex("^(\\d+)RM$", RegexOption.IGNORE_CASE)
+                .matchEntire(target.metric.trim())
+                ?.groupValues
+                ?.getOrNull(1)
+                ?.toDoubleOrNull()
+            val bestEquivalentLoad = history
                 .filter { it.exerciseId == exerciseId && it.hasLoggedRepSignal() && it.weight != null }
-                .maxOfOrNull { it.weight ?: 0.0 }
+                .mapNotNull { set ->
+                    val weight = set.weight?.takeIf { it > 0.0 } ?: return@mapNotNull null
+                    val reps = set.actualReps?.takeIf { it > 0 } ?: return@mapNotNull weight
+                    if (targetReps != null) {
+                        convertLoadAcrossRepTargets(
+                            anchorWeight = weight,
+                            anchorReps = reps.toDouble(),
+                            targetReps = targetReps,
+                        )
+                    } else {
+                        weight
+                    }
+                }
+                .maxOrNull()
                 ?: continue
 
             when {
-                bestWeight >= target.targetValue -> aheadCount++
-                bestWeight < target.targetValue * 0.95 -> flatCount++
+                bestEquivalentLoad >= target.targetValue -> aheadCount++
+                bestEquivalentLoad < target.targetValue * 0.95 -> flatCount++
             }
         }
 
@@ -151,7 +169,7 @@ class ReviewEngine(private val programRepository: ProgramRepository) {
         history: List<HistoricalExerciseSet>,
         allSessions: List<PlannedSession>,
     ): Boolean {
-        // Check if RPE for the same load is 1.5+ higher than earlier in the block
+        // Check if RPE for similar loads is 1.5+ higher than earlier in the block
         val exerciseSessions = history
             .filter { it.hasLoggedRepSignal() && it.lastSetRpe != null && it.weight != null }
             .groupBy { it.exerciseId }
@@ -163,17 +181,22 @@ class ReviewEngine(private val programRepository: ProgramRepository) {
 
             val earlySets = sortedSets.take(sortedSets.size / 2)
             val lateSets = sortedSets.drop(sortedSets.size / 2)
+            val earlyWeightAvg = earlySets.mapNotNull { it.weight }.takeIf { it.isNotEmpty() }?.average() ?: continue
+            val comparableLateSets = lateSets.filter { set ->
+                val w = set.weight ?: return@filter false
+                kotlin.math.abs(w - earlyWeightAvg) <= earlyWeightAvg * 0.15
+            }
+            if (comparableLateSets.isEmpty()) continue
 
-            // Compare RPE at similar weights
             val earlyRpeAvg = earlySets.mapNotNull { it.lastSetRpe }.takeIf { it.isNotEmpty() }?.average() ?: continue
-            val lateRpeAvg = lateSets.mapNotNull { it.lastSetRpe }.takeIf { it.isNotEmpty() }?.average() ?: continue
+            val lateRpeAvg = comparableLateSets.mapNotNull { it.lastSetRpe }.takeIf { it.isNotEmpty() }?.average() ?: continue
 
             if (lateRpeAvg - earlyRpeAvg >= 1.5) {
                 triggerCount++
             }
         }
 
-        // Need 2+ muscle groups showing fatigue
+        // Need 2+ exercises showing fatigue at comparable loads
         return triggerCount >= 2
     }
 
