@@ -284,12 +284,13 @@ internal fun computeEffectiveRepRangeForStepEconomics(
     if (relativeStep <= 0.08) {
         return baseRange to false
     }
-    val neededTop = baseRange.first + ceil((30.0 + baseRange.first) * relativeStep).toInt()
-    val maxTop = if (intent == IntensityPrescriptionIntent.HEAVY) {
-        min(baseRange.last + 4, 14)
-    } else {
-        min(baseRange.last + 6, 20)
+    val cap = if (intent == IntensityPrescriptionIntent.HEAVY) 14 else 20
+    if (baseRange.last >= cap) {
+        return baseRange to false
     }
+    val delta = if (intent == IntensityPrescriptionIntent.HEAVY) 4 else 6
+    val neededTop = baseRange.first + ceil((30.0 + baseRange.first) * relativeStep).toInt()
+    val maxTop = min(baseRange.last + delta, cap)
     val extendedTop = neededTop.coerceIn(baseRange.last, maxTop)
     return if (extendedTop > baseRange.last) {
         (baseRange.first..extendedTop) to true
