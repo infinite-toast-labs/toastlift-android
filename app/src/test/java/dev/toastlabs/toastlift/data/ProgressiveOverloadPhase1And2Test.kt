@@ -469,6 +469,67 @@ class ProgressiveOverloadPhase1And2Test {
         assertEquals(anchorBench.id, result.exercises.first().exerciseId)
     }
 
+    @Test
+    fun stepEconomicsNeverCrashesWhenBaseRepCeilingExceedsCapAcrossAllGoalsAndIntents() {
+        val goals = listOf("Strength", "Hypertrophy", "Conditioning", "Fat Loss", "General Fitness")
+        val intents = IntensityPrescriptionIntent.values()
+        val candidates = listOf(
+            candidate(301L, "Barbell Bench Press", "Chest", "Barbell", "Compound", listOf("Horizontal Push")),
+            candidate(302L, "Incline Machine Press", "Chest", "Machine", "Compound", listOf("Horizontal Push")),
+            candidate(303L, "Dumbbell Lateral Raise", "Shoulders", "Dumbbell", "Isolation", listOf("Shoulder Abduction")),
+            candidate(304L, "Cable Tricep Pushdown", "Triceps", "Cable", "Isolation", listOf("Elbow Extension")),
+            GeneratorCatalogExercise(
+                id = 305L,
+                name = "Cable Woodchop",
+                difficulty = "Intermediate",
+                bodyRegion = "Core",
+                targetMuscleGroup = "Abdominals",
+                equipment = "Cable",
+                secondaryEquipment = null,
+                mechanics = "Isolation",
+                favorite = false,
+                preferenceScoreDelta = 0.0,
+                primeMover = "Abdominals",
+                secondaryMuscle = null,
+                tertiaryMuscle = null,
+                posture = "Standing",
+                laterality = "Unilateral",
+                classification = "Isolation",
+                movementPatterns = listOf("Rotational"),
+                planesOfMotion = listOf("Transverse Plane"),
+            ),
+        )
+        // Light weights (10-20 lb) trigger relativeStep > 0.08 on every slot including Core (11-15 HEAVY) and Conditioning Accessories (15-23 HIGH_REPS)
+        val history = candidates.flatMap { ex ->
+            listOf(
+                historySet(ex.id, ex.name, "2026-12-03T18:00:00Z", 1, "10-15", 12, 15.0, 2, ExerciseIntensityCategory.HEAVY, targetMuscle = ex.targetMuscleGroup),
+                historySet(ex.id, ex.name, "2026-12-06T18:00:00Z", 1, "12-20", 16, 10.0, 1, ExerciseIntensityCategory.HIGH_REPS, targetMuscle = ex.targetMuscleGroup),
+                historySet(ex.id, ex.name, "2026-12-05T18:00:00Z", 1, "10-15", 12, 12.5, 2, ExerciseIntensityCategory.STANDARD, targetMuscle = ex.targetMuscleGroup),
+            )
+        }
+
+        for (goal in goals) {
+            for (intent in intents) {
+                val result = facade.generate(
+                    request(
+                        profile = profile(goal = goal, units = "imperial", durationMinutes = 60),
+                        splitProgramName = FORMULA_A_SPLIT_PROGRAM_NAME,
+                        focus = "push_day",
+                        rawFocusKey = when (intent) {
+                            IntensityPrescriptionIntent.HEAVY -> FORMULA_A_UPPER_PUSH_STRENGTH_FOCUS_KEY
+                            IntensityPrescriptionIntent.HIGH_REPS -> FORMULA_A_UPPER_PUSH_HIGH_REPS_FOCUS_KEY
+                            IntensityPrescriptionIntent.STANDARD -> "push_day"
+                        },
+                        intensityIntent = intent,
+                        candidates = candidates,
+                        history = history,
+                    ),
+                )
+                assertTrue("Expected exercises for $goal/$intent", result.exercises.isNotEmpty())
+            }
+        }
+    }
+
     private fun request(
         profile: UserProfile,
         splitProgramName: String,
