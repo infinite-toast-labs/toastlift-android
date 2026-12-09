@@ -669,3 +669,122 @@ internal class FeatureFlagOverrideStore(context: Context) {
         private const val PREFS_NAME = "toastlift_feature_flag_overrides"
     }
 }
+
+
+data class HomeFeatureVisibility(
+    val adHocGenerator: Boolean,
+    val trainingFreshness: Boolean,
+    val recoveryStory: Boolean,
+    val completionReceipt: Boolean,
+    val programs: Boolean,
+    val templates: Boolean,
+    val dailyCoach: Boolean,
+    val manualBuilderEntry: Boolean,
+) {
+    val useMinimalLayout: Boolean
+        get() = !programs && !templates
+}
+
+data class GenerateFeatureVisibility(
+    val adHocGenerator: Boolean,
+    val workoutEditing: Boolean,
+    val manualBuilder: Boolean,
+    val savedTemplates: Boolean,
+    val customExercises: Boolean,
+    val aiSearch: Boolean,
+    val aiDiscovery: Boolean,
+) {
+    val useMinimalLayout: Boolean
+        get() = !manualBuilder && !savedTemplates && !customExercises && !workoutEditing
+}
+
+data class LibraryFeatureVisibility(
+    val search: Boolean,
+    val favorites: Boolean,
+    val filters: Boolean,
+    val exerciseFamily: Boolean,
+    val customExercises: Boolean,
+    val aiSearch: Boolean,
+    val aiDiscovery: Boolean,
+    val builderAction: Boolean,
+    val templateActions: Boolean,
+)
+
+data class HistoryFeatureVisibility(
+    val overviewDashboard: Boolean,
+    val workouts: Boolean,
+    val tokenSystem: Boolean,
+    val weeklyMuscleTargets: Boolean,
+    val advancedStats: Boolean,
+    val muscleIndex: Boolean,
+    val movementBalance: Boolean,
+    val bountyCards: Boolean,
+)
+
+data class ProfileFeatureVisibility(
+    val aiSettings: Boolean,
+    val programSettings: Boolean,
+    val smartPickerTarget: Boolean,
+    val developerSettings: Boolean,
+    val dataControls: Boolean,
+)
+
+internal fun resolveHomeFeatureVisibility(features: AppFeatureConfig): HomeFeatureVisibility =
+    HomeFeatureVisibility(
+        adHocGenerator = features.home.adHocGenerator,
+        trainingFreshness = features.home.trainingFreshness,
+        recoveryStory = features.home.recoveryStory,
+        completionReceipt = features.home.completionReceipt,
+        programs = features.global.workoutPrograms && features.home.programs,
+        templates = features.global.workoutTemplates && features.home.templates,
+        dailyCoach = features.aiEnabled && features.home.dailyCoach,
+        manualBuilderEntry = features.global.manualWorkoutBuilder && features.generate.manualBuilder,
+    )
+
+internal fun resolveGenerateFeatureVisibility(features: AppFeatureConfig): GenerateFeatureVisibility =
+    GenerateFeatureVisibility(
+        adHocGenerator = features.generate.adHocGenerator,
+        workoutEditing = features.generate.workoutEditing,
+        manualBuilder = features.global.manualWorkoutBuilder && features.generate.manualBuilder,
+        savedTemplates = features.global.workoutTemplates && features.generate.savedTemplates,
+        customExercises = features.global.customExercises && features.generate.customExercises,
+        aiSearch = features.aiEnabled && features.generate.aiSearch,
+        aiDiscovery = features.aiEnabled && features.generate.aiDiscovery,
+    )
+
+internal fun resolveLibraryFeatureVisibility(features: AppFeatureConfig): LibraryFeatureVisibility =
+    LibraryFeatureVisibility(
+        search = features.library.search,
+        favorites = features.library.favorites,
+        filters = features.library.filters,
+        exerciseFamily = features.library.exerciseFamily,
+        customExercises = features.global.customExercises && features.library.customExercises,
+        aiSearch = features.aiEnabled && features.library.aiSearch,
+        aiDiscovery = features.aiEnabled && features.library.aiDiscovery,
+        builderAction = features.global.manualWorkoutBuilder && features.generate.manualBuilder,
+        templateActions = features.global.workoutTemplates,
+    )
+
+internal fun resolveHistoryFeatureVisibility(
+    features: AppFeatureConfig,
+    devInSessionBountiesEnabled: Boolean,
+): HistoryFeatureVisibility =
+    HistoryFeatureVisibility(
+        overviewDashboard = features.history.overviewDashboard,
+        workouts = features.history.workouts,
+        tokenSystem = features.history.tokenSystem,
+        weeklyMuscleTargets = features.history.weeklyMuscleTargets,
+        advancedStats = features.history.overviewDashboard && features.history.advancedStats,
+        muscleIndex = features.history.overviewDashboard && features.history.muscleIndex,
+        movementBalance = features.history.overviewDashboard && features.history.movementBalance,
+        bountyCards = features.history.overviewDashboard && features.history.bountyCards && devInSessionBountiesEnabled,
+    )
+
+internal fun resolveProfileFeatureVisibility(features: AppFeatureConfig): ProfileFeatureVisibility =
+    ProfileFeatureVisibility(
+        aiSettings = features.aiEnabled && features.profile.aiSettings,
+        programSettings = features.global.workoutPrograms && features.profile.programSettings,
+        smartPickerTarget = features.profile.smartPickerTarget,
+        developerSettings = features.profile.developerSettings,
+        dataControls = features.profile.dataControls,
+    )
