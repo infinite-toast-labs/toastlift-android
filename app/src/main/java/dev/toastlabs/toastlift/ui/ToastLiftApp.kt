@@ -224,6 +224,11 @@ import kotlin.math.sin
 import dev.toastlabs.toastlift.config.AppFeatureConfig
 import dev.toastlabs.toastlift.config.FeatureFlagKey
 import dev.toastlabs.toastlift.config.FeatureFlagSection
+import dev.toastlabs.toastlift.config.resolveGenerateFeatureVisibility
+import dev.toastlabs.toastlift.config.resolveHistoryFeatureVisibility
+import dev.toastlabs.toastlift.config.resolveHomeFeatureVisibility
+import dev.toastlabs.toastlift.config.resolveLibraryFeatureVisibility
+import dev.toastlabs.toastlift.config.resolveProfileFeatureVisibility
 import dev.toastlabs.toastlift.data.ActiveSession
 import dev.toastlabs.toastlift.data.ActiveWorkoutBounty
 import dev.toastlabs.toastlift.data.AbandonedWorkoutSummary
@@ -2328,11 +2333,15 @@ private fun TodayScreen(
             onCreateTemplateFromExercise = onCreateTemplateFromExercise,
             onRunAiSearch = onRunAiSearch,
             onClearAiSearch = onClearAiSearch,
+            allowCustomExercises = features.global.customExercises && features.library.customExercises,
+            allowAiSearch = features.aiEnabled && features.library.aiSearch,
         )
         return
     }
 
-    if (showTrainingFreshnessDashboard && state.trainingFreshness != null) {
+    val homeVisibility = remember(features) { resolveHomeFeatureVisibility(features) }
+
+    if (homeVisibility.trainingFreshness && showTrainingFreshnessDashboard && state.trainingFreshness != null) {
         TrainingFreshnessDashboardScreen(
             summary = state.trainingFreshness,
             filter = state.trainingFreshnessFilter,
@@ -2345,11 +2354,12 @@ private fun TodayScreen(
         return
     }
 
-    if (!features.home.programs && !features.home.templates) {
+    if (homeVisibility.useMinimalLayout) {
         MinimalTodayScreen(
             state = state,
-            showTrainingFreshness = features.home.trainingFreshness,
-            showCompletionReceipt = features.home.completionReceipt,
+            showAdHocGenerator = homeVisibility.adHocGenerator,
+            showTrainingFreshness = homeVisibility.trainingFreshness,
+            showCompletionReceipt = homeVisibility.completionReceipt,
             onGenerate = onGenerate,
             onStartFreshnessReEntry = onStartFreshnessReEntry,
             onOpenFreshness = { showTrainingFreshnessDashboard = true },
@@ -2359,7 +2369,7 @@ private fun TodayScreen(
         return
     }
 
-    state.todayEditingTemplateId?.let { templateId ->
+    if (homeVisibility.templates) state.todayEditingTemplateId?.let { templateId ->
         TodayTemplateEditorScreen(
             templateId = templateId,
             title = state.todayEditingTemplateName,
@@ -2389,7 +2399,7 @@ private fun TodayScreen(
         return
     }
 
-    if (showTemplatesListScreen) {
+    if (homeVisibility.templates && showTemplatesListScreen) {
         TodayTemplatesListScreen(
             templates = templates,
             onBack = { showTemplatesListScreen = false },
@@ -2406,7 +2416,7 @@ private fun TodayScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-        if (state.activeProgram != null && state.programOverview != null) {
+        if (homeVisibility.programs && state.activeProgram != null && state.programOverview != null) {
             // ── Active Program UI ──
             ProgramOverviewCard(
                 overview = state.programOverview,
@@ -2415,27 +2425,33 @@ private fun TodayScreen(
                 onResumeProgram = onResumeProgram,
                 onEndProgram = { pendingProgramAction = TodayProgramActionConfirmation.EndProgram },
             )
-            state.freshnessReEntry?.let { reEntry ->
-                FreshnessReEntryCard(
-                    state = reEntry,
-                    onStart = onStartFreshnessReEntry,
-                    onOpenFreshness = { showTrainingFreshnessDashboard = true },
+            if (homeVisibility.trainingFreshness) {
+                state.freshnessReEntry?.let { reEntry ->
+                    FreshnessReEntryCard(
+                        state = reEntry,
+                        onStart = onStartFreshnessReEntry,
+                        onOpenFreshness = { showTrainingFreshnessDashboard = true },
+                    )
+                }
+                state.trainingFreshness?.let { freshness ->
+                    TrainingFreshnessCard(
+                        summary = freshness,
+                        onOpen = { showTrainingFreshnessDashboard = true },
+                    )
+                }
+            }
+            if (homeVisibility.completionReceipt) {
+                TodayCompletionFeedbackSection(
+                    variant = state.todayCompletionFeedbackVariant,
+                    completion = state.todayWorkoutCompletion,
+                    recap = state.todayReceiptRecap,
+                    onViewReceipt = onViewReceipt,
                 )
             }
-            state.trainingFreshness?.let { freshness ->
-                TrainingFreshnessCard(
-                    summary = freshness,
-                    onOpen = { showTrainingFreshnessDashboard = true },
-                )
-            }
-            TodayCompletionFeedbackSection(
-                variant = state.todayCompletionFeedbackVariant,
-                completion = state.todayWorkoutCompletion,
-                recap = state.todayReceiptRecap,
-                onViewReceipt = onViewReceipt,
-            )
-            state.dailyCoachMessage?.let { coach ->
-                DailyCoachCard(message = coach)
+            if (homeVisibility.dailyCoach) {
+                state.dailyCoachMessage?.let { coach ->
+                    DailyCoachCard(message = coach)
+                }
             }
             state.nextPlannedSession?.coachBrief?.let { brief ->
                 CoachBriefCard(brief = brief)
@@ -2478,8 +2494,10 @@ private fun TodayScreen(
                     Text("Review checkpoint")
                 }
             }
-            TextButton(onClick = onGenerate) {
-                Text("Generate a one-off workout")
+            if (homeVisibility.adHocGenerator) {
+                TextButton(onClick = onGenerate) {
+                    Text("Generate a one-off workout")
+                }
             }
             TodaySecondarySections(
                 profile = profile,
@@ -2488,6 +2506,10 @@ private fun TodayScreen(
                 totalMinutes = totalMinutes,
                 abandonedWorkout = state.abandonedWorkout,
                 hasActiveProgram = true,
+                showAdHocGenerator = homeVisibility.adHocGenerator,
+                showManualBuilder = homeVisibility.manualBuilderEntry,
+                showTemplates = homeVisibility.templates,
+                showRecoveryStory = homeVisibility.recoveryStory,
                 onGenerate = onGenerate,
                 onOpenGenerate = onOpenGenerate,
                 onStartTemplate = onStartTemplate,
@@ -2500,14 +2522,14 @@ private fun TodayScreen(
             )
         } else {
             // ── Standard Today UI ──
-            val reEntry = state.freshnessReEntry
+            val reEntry = state.freshnessReEntry.takeIf { homeVisibility.trainingFreshness }
             if (reEntry != null) {
                 FreshnessReEntryCard(
                     state = reEntry,
                     onStart = onStartFreshnessReEntry,
                     onOpenFreshness = { showTrainingFreshnessDashboard = true },
                 )
-            } else {
+            } else if (homeVisibility.adHocGenerator || homeVisibility.manualBuilderEntry) {
                 RichHeroCard(
                     eyebrow = "My Plan",
                     title = profile?.goal ?: "Build your next workout",
@@ -2516,31 +2538,43 @@ private fun TodayScreen(
                 ) {
                     Text("Quick start a generated session or jump into the builder.")
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Button(onClick = onGenerate) { Text("Generate") }
-                        OutlinedButton(onClick = onOpenGenerate) { Text("Builder") }
+                        if (homeVisibility.adHocGenerator) {
+                            Button(onClick = onGenerate) { Text("Generate") }
+                        }
+                        if (homeVisibility.manualBuilderEntry) {
+                            OutlinedButton(onClick = onOpenGenerate) { Text("Builder") }
+                        }
                     }
                 }
             }
-            state.trainingFreshness?.let { freshness ->
-                TrainingFreshnessCard(
-                    summary = freshness,
-                    onOpen = { showTrainingFreshnessDashboard = true },
+            if (homeVisibility.trainingFreshness) {
+                state.trainingFreshness?.let { freshness ->
+                    TrainingFreshnessCard(
+                        summary = freshness,
+                        onOpen = { showTrainingFreshnessDashboard = true },
+                    )
+                }
+            }
+            if (homeVisibility.completionReceipt) {
+                TodayCompletionFeedbackSection(
+                    variant = state.todayCompletionFeedbackVariant,
+                    completion = state.todayWorkoutCompletion,
+                    recap = state.todayReceiptRecap,
+                    onViewReceipt = onViewReceipt,
                 )
             }
-            TodayCompletionFeedbackSection(
-                variant = state.todayCompletionFeedbackVariant,
-                completion = state.todayWorkoutCompletion,
-                recap = state.todayReceiptRecap,
-                onViewReceipt = onViewReceipt,
-            )
-            state.dailyCoachMessage?.let { coach ->
-                DailyCoachCard(message = coach)
+            if (homeVisibility.dailyCoach) {
+                state.dailyCoachMessage?.let { coach ->
+                    DailyCoachCard(message = coach)
+                }
             }
 
-            ProgramLaunchCard(
-                profile = profile,
-                onStartProgram = onShowProgramSetup,
-            )
+            if (homeVisibility.programs) {
+                ProgramLaunchCard(
+                    profile = profile,
+                    onStartProgram = onShowProgramSetup,
+                )
+            }
             TodaySecondarySections(
                 profile = profile,
                 templates = templates,
@@ -2548,6 +2582,10 @@ private fun TodayScreen(
                 totalMinutes = totalMinutes,
                 abandonedWorkout = state.abandonedWorkout,
                 hasActiveProgram = false,
+                showAdHocGenerator = homeVisibility.adHocGenerator,
+                showManualBuilder = homeVisibility.manualBuilderEntry,
+                showTemplates = homeVisibility.templates,
+                showRecoveryStory = homeVisibility.recoveryStory,
                 onGenerate = onGenerate,
                 onOpenGenerate = onOpenGenerate,
                 onStartTemplate = onStartTemplate,
@@ -2612,6 +2650,7 @@ private fun TodayScreen(
 @Composable
 private fun MinimalTodayScreen(
     state: AppUiState,
+    showAdHocGenerator: Boolean,
     showTrainingFreshness: Boolean,
     showCompletionReceipt: Boolean,
     onGenerate: () -> Unit,
@@ -2627,25 +2666,29 @@ private fun MinimalTodayScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        RichHeroCard(
-            eyebrow = "Next workout",
-            title = "Train what matters now",
-            subtitle = "A focused session, shaped by your recent work.",
-        ) {
-            Button(onClick = onGenerate, modifier = Modifier.fillMaxWidth()) {
-                Text("Generate workout")
+        if (showAdHocGenerator) {
+            RichHeroCard(
+                eyebrow = "Next workout",
+                title = "Train what matters now",
+                subtitle = "A focused session, shaped by your recent work.",
+            ) {
+                Button(onClick = onGenerate, modifier = Modifier.fillMaxWidth()) {
+                    Text("Generate workout")
+                }
             }
         }
-        val reEntry = state.freshnessReEntry
-        if (reEntry != null) {
-            FreshnessReEntryCard(
-                state = reEntry,
-                onStart = onStartFreshnessReEntry,
-                onOpenFreshness = onOpenFreshness,
-            )
-        } else if (showTrainingFreshness) {
-            state.trainingFreshness?.let { freshness ->
-                TrainingFreshnessCard(summary = freshness, onOpen = onOpenFreshness)
+        if (showTrainingFreshness) {
+            val reEntry = state.freshnessReEntry
+            if (reEntry != null) {
+                FreshnessReEntryCard(
+                    state = reEntry,
+                    onStart = onStartFreshnessReEntry,
+                    onOpenFreshness = onOpenFreshness,
+                )
+            } else {
+                state.trainingFreshness?.let { freshness ->
+                    TrainingFreshnessCard(summary = freshness, onOpen = onOpenFreshness)
+                }
             }
         }
         if (showCompletionReceipt) {
@@ -4467,6 +4510,10 @@ private fun TodaySecondarySections(
     totalMinutes: Int,
     abandonedWorkout: AbandonedWorkoutSummary?,
     hasActiveProgram: Boolean,
+    showAdHocGenerator: Boolean = true,
+    showManualBuilder: Boolean = true,
+    showTemplates: Boolean = true,
+    showRecoveryStory: Boolean = true,
     onGenerate: () -> Unit,
     onOpenGenerate: () -> Unit,
     onStartTemplate: (Long) -> Unit,
@@ -4478,11 +4525,11 @@ private fun TodaySecondarySections(
     onRestoreAbandonedWorkout: () -> Unit,
 ) {
     StatRail(
-        items = listOf(
-            Triple("Weekly target", "${profile?.weeklyFrequency ?: 0}", "days"),
-            Triple("Templates", templates.size.toString(), "saved"),
-            Triple("Recent work", totalMinutes.toString(), "min"),
-        ),
+        items = buildList {
+            add(Triple("Weekly target", "${profile?.weeklyFrequency ?: 0}", "days"))
+            if (showTemplates) add(Triple("Templates", templates.size.toString(), "saved"))
+            add(Triple("Recent work", totalMinutes.toString(), "min"))
+        },
     )
 
     CompactSectionCard(
@@ -4492,7 +4539,10 @@ private fun TodaySecondarySections(
         } else {
             profile?.let { "${it.goal} for ${it.durationMinutes} minutes" } ?: "Use onboarding to create a profile"
         },
-        menuItems = listOf("Generate now" to onGenerate, "Open builder" to onOpenGenerate),
+        menuItems = buildList {
+            if (showAdHocGenerator) add("Generate now" to onGenerate)
+            if (showManualBuilder) add("Open builder" to onOpenGenerate)
+        },
     ) {
         SuggestionRow(
             title = if (hasActiveProgram) "Your plan is already live" else "Train with intent",
@@ -4513,42 +4563,46 @@ private fun TodaySecondarySections(
         )
     }
 
-    TodayTemplatesSection(
-        templates = templates,
-        onGenerate = onGenerate,
-        onStartTemplate = onStartTemplate,
-        onEditTemplate = onEditTemplate,
-        onRenameTemplate = onRenameTemplate,
-        onDeleteTemplate = onDeleteTemplate,
-        onOpenTemplates = onOpenTemplates,
-        subtitle = if (hasActiveProgram && templates.isEmpty()) {
-            "Saved templates stay available while your program is in progress."
-        } else if (templates.isEmpty()) {
-            "No templates saved yet."
-        } else {
-            "${templates.size} saved templates"
-        },
-    )
+    if (showTemplates) {
+        TodayTemplatesSection(
+            templates = templates,
+            onGenerate = onGenerate,
+            onStartTemplate = onStartTemplate,
+            onEditTemplate = onEditTemplate,
+            onRenameTemplate = onRenameTemplate,
+            onDeleteTemplate = onDeleteTemplate,
+            onOpenTemplates = onOpenTemplates,
+            subtitle = if (hasActiveProgram && templates.isEmpty()) {
+                "Saved templates stay available while your program is in progress."
+            } else if (templates.isEmpty()) {
+                "No templates saved yet."
+            } else {
+                "${templates.size} saved templates"
+            },
+        )
+    }
 
-    CompactSectionCard(
-        title = "Recent history",
-        subtitle = if (history.isEmpty()) "No sessions logged yet." else "Recent sessions and trends",
-    ) {
-        if (history.isEmpty()) {
-            SuggestionRow(
-                title = "Your recovery story starts here",
-                subtitle = "Complete one workout and this area will fill with recent volume and session summaries.",
-                badge = "Next",
-            )
-        } else {
-            history.take(3).forEach { item ->
-                WorkoutListRow(
-                    title = item.title,
-                    subtitle = item.exerciseNames.joinToString(limit = 3),
-                    detail = "${formatMinutes(item.durationSeconds)} • ${formatVolume(item.totalVolume)}",
-                    actionLabel = "View",
-                    onAction = { onOpenHistoryWorkout(item.id) },
+    if (showRecoveryStory) {
+        CompactSectionCard(
+            title = "Recent history",
+            subtitle = if (history.isEmpty()) "No sessions logged yet." else "Recent sessions and trends",
+        ) {
+            if (history.isEmpty()) {
+                SuggestionRow(
+                    title = "Your recovery story starts here",
+                    subtitle = "Complete one workout and this area will fill with recent volume and session summaries.",
+                    badge = "Next",
                 )
+            } else {
+                history.take(3).forEach { item ->
+                    WorkoutListRow(
+                        title = item.title,
+                        subtitle = item.exerciseNames.joinToString(limit = 3),
+                        detail = "${formatMinutes(item.durationSeconds)} • ${formatVolume(item.totalVolume)}",
+                        actionLabel = "View",
+                        onAction = { onOpenHistoryWorkout(item.id) },
+                    )
+                }
             }
         }
     }
@@ -4748,9 +4802,11 @@ private fun GenerateScreen(
     onFullscreenFlowChange: (Boolean) -> Unit,
     debugSurfaceOverride: String? = null,
 ) {
-    if (!features.global.manualWorkoutBuilder && !features.global.workoutTemplates && !features.global.customExercises) {
+    val generateVisibility = remember(features) { resolveGenerateFeatureVisibility(features) }
+    if (generateVisibility.useMinimalLayout) {
         MinimalGenerateScreen(
             state = state,
+            showAdHocGenerator = generateVisibility.adHocGenerator,
             onGenerate = onGenerate,
             onStartGenerated = onStartGenerated,
             onShowExerciseDetail = onShowExerciseDetail,
@@ -4782,19 +4838,19 @@ private fun GenerateScreen(
         onDispose { onFullscreenFlowChange(false) }
     }
 
-    LaunchedEffect(debugSurfaceOverride, state.manualWorkoutItems) {
-        if (debugSurfaceOverride.isDebugManualBuilderSurface()) {
+    LaunchedEffect(debugSurfaceOverride, state.manualWorkoutItems, generateVisibility.manualBuilder) {
+        if (generateVisibility.manualBuilder && debugSurfaceOverride.isDebugManualBuilderSurface()) {
             showBuilderSheet = true
         }
     }
 
-    LaunchedEffect(debugSurfaceOverride, generated) {
-        if (debugSurfaceOverride.isDebugGeneratedSwapSurface() && generated != null) {
+    LaunchedEffect(debugSurfaceOverride, generated, generateVisibility.workoutEditing) {
+        if (generateVisibility.workoutEditing && debugSurfaceOverride.isDebugGeneratedSwapSurface() && generated != null) {
             showSwapSheet = true
         }
     }
 
-    if (showGeneratedAddScreen) {
+    if (showGeneratedAddScreen && generateVisibility.workoutEditing) {
         AddExercisesFlowScreen(
             state = state,
             onDismiss = { showGeneratedAddScreen = false },
@@ -4830,11 +4886,13 @@ private fun GenerateScreen(
             onCreateTemplateFromExercise = onCreateTemplateFromExercise,
             onRunAiSearch = onRunAiSearch,
             onClearAiSearch = onClearAiSearch,
+            allowCustomExercises = generateVisibility.customExercises,
+            allowAiSearch = generateVisibility.aiSearch,
         )
         return
     }
 
-    if (showBuilderAddSheet) {
+    if (showBuilderAddSheet && generateVisibility.manualBuilder) {
         AddExercisesFlowScreen(
             state = state,
             onDismiss = { showBuilderAddSheet = false },
@@ -4870,6 +4928,8 @@ private fun GenerateScreen(
             onCreateTemplateFromExercise = onCreateTemplateFromExercise,
             onRunAiSearch = onRunAiSearch,
             onClearAiSearch = onClearAiSearch,
+            allowCustomExercises = generateVisibility.customExercises,
+            allowAiSearch = generateVisibility.aiSearch,
         )
         return
     }
@@ -4881,49 +4941,53 @@ private fun GenerateScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        RichHeroCard(
-            eyebrow = "Smart Generator",
-            title = activeProfile?.let { state.splitPrograms.firstOrNull { split -> split.id == it.splitProgramId }?.name ?: "Adaptive" } ?: "Adaptive",
-            subtitle = activeProfile?.let { "${it.goal} • ${it.durationMinutes} min • ${it.workoutStyle}" } ?: "Profile-driven workout generation",
-        ) {
-            Text("The workout detail lives in a bottom sheet so the generator screen stays compact.")
-            Button(onClick = onGenerate) { Text("Generate workout") }
-        }
+        if (generateVisibility.adHocGenerator) {
+            RichHeroCard(
+                eyebrow = "Smart Generator",
+                title = activeProfile?.let { state.splitPrograms.firstOrNull { split -> split.id == it.splitProgramId }?.name ?: "Adaptive" } ?: "Adaptive",
+                subtitle = activeProfile?.let { "${it.goal} • ${it.durationMinutes} min • ${it.workoutStyle}" } ?: "Profile-driven workout generation",
+            ) {
+                Text("The workout detail lives in a bottom sheet so the generator screen stays compact.")
+                Button(onClick = onGenerate) { Text("Generate workout") }
+            }
 
-        StatRail(
-            items = listOf(
-                Triple("Generated", (generated?.exercises?.size ?: 0).toString(), "exercises"),
-                Triple("Targets", (if (projectedMuscleInsights.isNotEmpty()) projectedMuscleInsights.size else coveredTargets.size).toString(), "tracked"),
-                Triple("Duration", (generated?.estimatedMinutes ?: activeProfile?.durationMinutes ?: 0).toString(), "min"),
-            ),
-        )
+            StatRail(
+                items = listOf(
+                    Triple("Generated", (generated?.exercises?.size ?: 0).toString(), "exercises"),
+                    Triple("Targets", (if (projectedMuscleInsights.isNotEmpty()) projectedMuscleInsights.size else coveredTargets.size).toString(), "tracked"),
+                    Triple("Duration", (generated?.estimatedMinutes ?: activeProfile?.durationMinutes ?: 0).toString(), "min"),
+                ),
+            )
 
-        if (generated == null) {
-            CompactSectionCard(title = "Suggestions", subtitle = "Keep the screen useful before generation") {
-                SuggestionRow(
-                    title = "Use your active location mode",
-                    subtitle = "Equipment availability is already constraining generation behind the scenes.",
-                    badge = "Mode",
-                )
-                Divider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.18f))
-                SuggestionRow(
-                    title = "Manual and smart can coexist",
-                    subtitle = "Search the library, add a few anchor lifts, then generate around them later.",
-                    badge = "Mix",
-                )
+            if (generated == null) {
+                CompactSectionCard(title = "Suggestions", subtitle = "Keep the screen useful before generation") {
+                    SuggestionRow(
+                        title = "Use your active location mode",
+                        subtitle = "Equipment availability is already constraining generation behind the scenes.",
+                        badge = "Mode",
+                    )
+                    if (generateVisibility.manualBuilder) {
+                        Divider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.18f))
+                        SuggestionRow(
+                            title = "Manual and smart can coexist",
+                            subtitle = "Search the library, add a few anchor lifts, then generate around them later.",
+                            badge = "Mix",
+                        )
+                    }
+                }
             }
         }
 
-        state.generatedWorkout?.let { workout ->
+        if (generateVisibility.adHocGenerator) state.generatedWorkout?.let { workout ->
             GeneratedWorkoutCard(
                 workout = workout,
                 recommendationBiasByExerciseId = state.recommendationBiasByExerciseId,
-                onSwapGenerated = { showSwapSheet = true },
-                onSaveGenerated = if (features.global.workoutTemplates && features.generate.savedTemplates) ({ showGeneratedSaveDialog = true }) else null,
+                onSwapGenerated = if (generateVisibility.workoutEditing) ({ showSwapSheet = true }) else null,
+                onSaveGenerated = if (generateVisibility.savedTemplates) ({ showGeneratedSaveDialog = true }) else null,
                 onStartGenerated = onStartGenerated,
                 onShowExerciseDetail = onShowExerciseDetail,
-                onAddExercise = { showGeneratedAddScreen = true },
-                onRemoveExercise = onRemoveGeneratedExercise,
+                onAddExercise = if (generateVisibility.workoutEditing) ({ showGeneratedAddScreen = true }) else null,
+                onRemoveExercise = if (generateVisibility.workoutEditing) onRemoveGeneratedExercise else null,
                 onOpenExerciseHistory = onOpenExerciseHistory,
                 onOpenExerciseVideos = onOpenExerciseVideos,
             )
@@ -4983,48 +5047,50 @@ private fun GenerateScreen(
             }
         }
 
-        CompactSectionCard(
-            title = builderCardTitle,
-            subtitle = builderCardSubtitle,
-            menuItems = buildList {
-                add("Open builder" to { showBuilderSheet = true })
-                add("Start manual workout" to onStartManualWorkout)
-                if (features.global.workoutTemplates && features.generate.savedTemplates) {
-                    add((if (state.editingTemplateId != null) "Update template" else "Save template") to onSaveManualTemplate)
+        if (generateVisibility.manualBuilder) {
+            CompactSectionCard(
+                title = builderCardTitle,
+                subtitle = builderCardSubtitle,
+                menuItems = buildList {
+                    add("Open builder" to { showBuilderSheet = true })
+                    add("Start manual workout" to onStartManualWorkout)
+                    if (generateVisibility.savedTemplates) {
+                        add((if (state.editingTemplateId != null) "Update template" else "Save template") to onSaveManualTemplate)
+                    }
+                },
+            ) {
+                OutlinedTextField(
+                    value = state.manualWorkoutName,
+                    onValueChange = onManualNameChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("Workout name") },
+                )
+                WorkoutIntensityCategorySelector(
+                    label = "Workout intensity",
+                    selected = state.manualWorkoutIntensityCategory,
+                    onSelect = onManualIntensityCategoryChange,
+                )
+                if (state.manualWorkoutItems.isEmpty()) {
+                    SuggestionRow(
+                        title = "Builder is empty",
+                        subtitle = "Use Library > Add to send exercises here, then start your workout from the sheet.",
+                        badge = "Build",
+                    )
+                } else {
+                    WorkoutPreviewStack(
+                        exercises = state.manualWorkoutItems,
+                        footer = "${state.manualWorkoutItems.size} exercises queued",
+                        recommendationBiasByExerciseId = state.recommendationBiasByExerciseId,
+                        onOpenExerciseHistory = onOpenExerciseHistory,
+                        onOpenExerciseVideos = onOpenExerciseVideos,
+                    )
                 }
-            },
-        ) {
-            OutlinedTextField(
-                value = state.manualWorkoutName,
-                onValueChange = onManualNameChange,
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                label = { Text("Workout name") },
-            )
-            WorkoutIntensityCategorySelector(
-                label = "Workout intensity",
-                selected = state.manualWorkoutIntensityCategory,
-                onSelect = onManualIntensityCategoryChange,
-            )
-            if (state.manualWorkoutItems.isEmpty()) {
-                SuggestionRow(
-                    title = "Builder is empty",
-                    subtitle = "Use Library > Add to send exercises here, then start your workout from the sheet.",
-                    badge = "Build",
-                )
-            } else {
-                WorkoutPreviewStack(
-                    exercises = state.manualWorkoutItems,
-                    footer = "${state.manualWorkoutItems.size} exercises queued",
-                    recommendationBiasByExerciseId = state.recommendationBiasByExerciseId,
-                    onOpenExerciseHistory = onOpenExerciseHistory,
-                    onOpenExerciseVideos = onOpenExerciseVideos,
-                )
             }
         }
     }
 
-    if (showBuilderSheet) {
+    if (showBuilderSheet && generateVisibility.manualBuilder) {
         ManualBuilderSheet(
             title = state.manualWorkoutName,
             intensityCategory = state.manualWorkoutIntensityCategory,
@@ -5041,7 +5107,7 @@ private fun GenerateScreen(
             },
             onOpenExerciseHistory = onOpenExerciseHistory,
             onOpenExerciseVideos = onOpenExerciseVideos,
-            onSaveTemplate = if (features.global.workoutTemplates && features.generate.savedTemplates) ({
+            onSaveTemplate = if (generateVisibility.savedTemplates) ({
                 showBuilderSheet = false
                 onSaveManualTemplate()
             }) else null,
@@ -5052,7 +5118,7 @@ private fun GenerateScreen(
         )
     }
 
-    if (showSwapSheet && generated != null) {
+    if (showSwapSheet && generateVisibility.workoutEditing && generated != null) {
         SwapWorkoutSheet(
             splitName = splitName,
             currentFocus = generated.focusKey,
@@ -5081,25 +5147,28 @@ private fun GenerateScreen(
 @Composable
 private fun MinimalGenerateScreen(
     state: AppUiState,
+    showAdHocGenerator: Boolean,
     onGenerate: () -> Unit,
     onStartGenerated: () -> Unit,
     onShowExerciseDetail: (Long) -> Unit,
 ) {
-    val workout = state.generatedWorkout
+    val workout = state.generatedWorkout.takeIf { showAdHocGenerator }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp, 16.dp, 16.dp, 132.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        item {
-            RichHeroCard(
-                eyebrow = "Generator",
-                title = if (workout == null) "Your next workout" else "Try a different session",
-                subtitle = state.profile?.let { "${it.durationMinutes} min • ${it.goal}" }
-                    ?: "One focused workout at a time.",
-            ) {
-                Button(onClick = onGenerate, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (workout == null) "Generate workout" else "Generate another")
+        if (showAdHocGenerator) {
+            item {
+                RichHeroCard(
+                    eyebrow = "Generator",
+                    title = if (workout == null) "Your next workout" else "Try a different session",
+                    subtitle = state.profile?.let { "${it.durationMinutes} min • ${it.goal}" }
+                        ?: "One focused workout at a time.",
+                ) {
+                    Button(onClick = onGenerate, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (workout == null) "Generate workout" else "Generate another")
+                    }
                 }
             }
         }
@@ -5317,6 +5386,7 @@ private fun LibraryScreen(
             ) {
                 if (state.librarySearchVisible && features.aiEnabled && features.library.aiSearch) {
                     item(key = "exercise-ai-search") {
+                        val libraryVisibility = resolveLibraryFeatureVisibility(features)
                         ExerciseAiSearchPanel(
                             query = state.libraryQuery,
                             result = state.exerciseAiSearchResult,
@@ -5335,6 +5405,9 @@ private fun LibraryScreen(
                                 onOpenExerciseVideos = { onOpenExerciseVideos(match.exercise.id, match.exercise.name) },
                                 onAddToExistingTemplate = { existingTemplateTarget = match.exercise },
                                 onCreateTemplateFromExercise = { newTemplateTarget = match.exercise },
+                                showBuilderAction = libraryVisibility.builderAction,
+                                showTemplateActions = libraryVisibility.templateActions,
+                                showFavoriteAction = libraryVisibility.favorites,
                             )
                         }
                     }
@@ -5360,6 +5433,7 @@ private fun LibraryScreen(
                     )
                 }
                 items(state.libraryResults, key = { it.id }) { exercise ->
+                    val libraryVisibility = resolveLibraryFeatureVisibility(features)
                     ExerciseListCard(
                         exercise = exercise,
                         onDetails = { onShowDetail(exercise.id) },
@@ -5370,7 +5444,9 @@ private fun LibraryScreen(
                         onOpenExerciseVideos = { onOpenExerciseVideos(exercise.id, exercise.name) },
                         onAddToExistingTemplate = { existingTemplateTarget = exercise },
                         onCreateTemplateFromExercise = { newTemplateTarget = exercise },
-                        showPlanningActions = features.global.workoutTemplates || features.global.manualWorkoutBuilder,
+                        showBuilderAction = libraryVisibility.builderAction,
+                        showTemplateActions = libraryVisibility.templateActions,
+                        showFavoriteAction = libraryVisibility.favorites,
                     )
                 }
             }
@@ -6446,12 +6522,19 @@ private fun HistoryScreen(
     onDeleteWorkout: (Long) -> Unit,
     onOpenLibraryMuscleTarget: (String) -> Unit,
 ) {
-    if (!features.history.overviewDashboard) {
+    val historyVisibility = remember(features, profile?.devInSessionBountiesEnabled) {
+        resolveHistoryFeatureVisibility(
+            features = features,
+            devInSessionBountiesEnabled = profile?.devInSessionBountiesEnabled == true,
+        )
+    }
+    if (!historyVisibility.overviewDashboard) {
         MinimalHistoryScreen(
             navigationState = navigationState,
             history = history,
-            tokenBalanceTrend = tokenBalanceTrend.takeIf { features.history.tokenSystem },
-            weeklyMuscleTargets = weeklyMuscleTargets.takeIf { features.history.weeklyMuscleTargets },
+            showWorkouts = historyVisibility.workouts,
+            tokenBalanceTrend = tokenBalanceTrend.takeIf { historyVisibility.tokenSystem },
+            weeklyMuscleTargets = weeklyMuscleTargets.takeIf { historyVisibility.weeklyMuscleTargets },
             onOpenWorkout = onOpenWorkout,
             onDeleteWorkout = onDeleteWorkout,
             onOpenLibraryMuscleTarget = onOpenLibraryMuscleTarget,
@@ -6498,9 +6581,17 @@ private fun HistoryScreen(
             }
         }
     }
-    val bountyCardsEnabled = features.history.bountyCards && profile?.devInSessionBountiesEnabled == true
-    LaunchedEffect(bountyCardsEnabled, navigationState.destination) {
-        if (!bountyCardsEnabled && navigationState.destination == "bounty-cards") {
+    val bountyCardsEnabled = historyVisibility.bountyCards
+    LaunchedEffect(historyVisibility, navigationState.destination) {
+        val destinationAllowed = when (navigationState.destination) {
+            "workouts" -> historyVisibility.workouts
+            "stats", "milestones", "streak" -> historyVisibility.advancedStats
+            "weekly-muscles" -> historyVisibility.weeklyMuscleTargets
+            "token-balance" -> historyVisibility.tokenSystem
+            "bounty-cards" -> bountyCardsEnabled
+            else -> true
+        }
+        if (!destinationAllowed) {
             navigationState.destination = "dashboard"
         }
     }
@@ -6508,7 +6599,7 @@ private fun HistoryScreen(
         navigationState.destination = "dashboard"
     }
 
-    if (navigationState.destination == "workouts") {
+    if (navigationState.destination == "workouts" && historyVisibility.workouts) {
         HistoryWorkoutStatsScreen(
             data = dashboard,
             scrollState = navigationState.workoutStatsScrollState,
@@ -6516,7 +6607,7 @@ private fun HistoryScreen(
         )
         return
     }
-    if (navigationState.destination == "stats") {
+    if (navigationState.destination == "stats" && historyVisibility.advancedStats) {
         HistoryStatsScreen(
             data = dashboard,
             selectedFilterName = navigationState.statsFilterName,
@@ -6526,7 +6617,7 @@ private fun HistoryScreen(
         )
         return
     }
-    if (navigationState.destination == "milestones") {
+    if (navigationState.destination == "milestones" && historyVisibility.advancedStats) {
         HistoryMilestonesScreen(
             data = dashboard,
             scrollState = navigationState.milestonesScrollState,
@@ -6534,7 +6625,7 @@ private fun HistoryScreen(
         )
         return
     }
-    if (navigationState.destination == "streak") {
+    if (navigationState.destination == "streak" && historyVisibility.advancedStats) {
         HistoryStreakScreen(
             data = dashboard,
             scrollState = navigationState.streakScrollState,
@@ -6553,7 +6644,7 @@ private fun HistoryScreen(
         )
         return
     }
-    if (navigationState.destination == "weekly-muscles" && weeklyMuscleTargets != null) {
+    if (navigationState.destination == "weekly-muscles" && historyVisibility.weeklyMuscleTargets && weeklyMuscleTargets != null) {
         WeeklyMuscleTargetsDetailScreen(
             summary = weeklyMuscleTargets,
             listState = navigationState.weeklyMuscleTargetsListState,
@@ -6563,7 +6654,7 @@ private fun HistoryScreen(
         )
         return
     }
-    if (navigationState.destination == "token-balance" && tokenBalanceTrend != null) {
+    if (navigationState.destination == "token-balance" && historyVisibility.tokenSystem && tokenBalanceTrend != null) {
         TokenBalanceDetailScreen(
             trend = tokenBalanceTrend,
             selectedWindow = navigationState.tokenBalanceWindow,
@@ -6593,6 +6684,8 @@ private fun HistoryScreen(
         item {
             HistoryOverviewHeader(
                 data = dashboard,
+                showWorkouts = historyVisibility.workouts,
+                showAdvancedStats = historyVisibility.advancedStats,
                 onOpenWorkouts = { navigationState.destination = "workouts" },
                 onOpenStats = { navigationState.destination = "stats" },
                 onOpenMilestones = { navigationState.destination = "milestones" },
@@ -6606,21 +6699,25 @@ private fun HistoryScreen(
                 },
             )
         }
-        item {
-            TokenBalanceOverviewCard(
-                trend = tokenBalanceTrend,
-                onOpen = { navigationState.destination = "token-balance" },
-            )
-        }
-        weeklyMuscleTargets?.let { summary ->
+        if (historyVisibility.tokenSystem) {
             item {
-                WeeklyMuscleTargetsOverviewCard(
-                    summary = summary,
-                    onOpen = { navigationState.destination = "weekly-muscles" },
+                TokenBalanceOverviewCard(
+                    trend = tokenBalanceTrend,
+                    onOpen = { navigationState.destination = "token-balance" },
                 )
             }
         }
-        if (historicalMuscleInsights.isNotEmpty()) {
+        if (historyVisibility.weeklyMuscleTargets) {
+            weeklyMuscleTargets?.let { summary ->
+                item {
+                    WeeklyMuscleTargetsOverviewCard(
+                        summary = summary,
+                        onOpen = { navigationState.destination = "weekly-muscles" },
+                    )
+                }
+            }
+        }
+        if (historyVisibility.muscleIndex && historicalMuscleInsights.isNotEmpty()) {
             item {
                 CompactSectionCard(
                     title = "Muscle Index",
@@ -6654,7 +6751,7 @@ private fun HistoryScreen(
                 }
             }
         }
-        if (historicalMovementInsights.isNotEmpty()) {
+        if (historyVisibility.movementBalance && historicalMovementInsights.isNotEmpty()) {
             item {
                 CompactSectionCard(
                     title = "Movement Balance",
@@ -6691,18 +6788,19 @@ private fun HistoryScreen(
                 }
             }
         }
-        if (history.isEmpty()) {
-            item {
-                CompactSectionCard(title = "How this fills in", subtitle = "History should always explain its future value") {
-                    SuggestionRow(
-                        title = "Volume tracking",
-                        subtitle = "Completed workouts will surface recent exercises, duration trends, and future recovery context here.",
-                        badge = "Soon",
-                    )
+        if (historyVisibility.workouts) {
+            if (history.isEmpty()) {
+                item {
+                    CompactSectionCard(title = "How this fills in", subtitle = "History should always explain its future value") {
+                        SuggestionRow(
+                            title = "Volume tracking",
+                            subtitle = "Completed workouts will surface recent exercises, duration trends, and future recovery context here.",
+                            badge = "Soon",
+                        )
+                    }
                 }
-            }
-        } else {
-            item(key = "history-workouts-header") {
+            } else {
+                item(key = "history-workouts-header") {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(top = 4.dp, start = 4.dp, end = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -6734,17 +6832,18 @@ private fun HistoryScreen(
                     )
                 }
             }
-            if (workoutPage.totalPages > 1) {
-                item(key = "history-workouts-pagination") {
-                    HistoryPaginationBar(
-                        page = workoutPage,
-                        onPrevious = {
-                            navigationState.workoutsPageIndex = (workoutPage.pageIndex - 1).coerceAtLeast(0)
-                        },
-                        onNext = {
-                            navigationState.workoutsPageIndex = (workoutPage.pageIndex + 1).coerceAtMost(workoutPage.totalPages - 1)
-                        },
-                    )
+                if (workoutPage.totalPages > 1) {
+                    item(key = "history-workouts-pagination") {
+                        HistoryPaginationBar(
+                            page = workoutPage,
+                            onPrevious = {
+                                navigationState.workoutsPageIndex = (workoutPage.pageIndex - 1).coerceAtLeast(0)
+                            },
+                            onNext = {
+                                navigationState.workoutsPageIndex = (workoutPage.pageIndex + 1).coerceAtMost(workoutPage.totalPages - 1)
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -6801,6 +6900,7 @@ private fun HistoryScreen(
 private fun MinimalHistoryScreen(
     navigationState: HistoryNavigationState,
     history: List<HistorySummary>,
+    showWorkouts: Boolean,
     tokenBalanceTrend: AdherenceCurrencyTrend?,
     weeklyMuscleTargets: WeeklyMuscleTargetSummary?,
     onOpenWorkout: (Long) -> Unit,
@@ -6857,7 +6957,7 @@ private fun MinimalHistoryScreen(
                 WeeklyMuscleTargetsOverviewCard(summary = targets, onOpen = { navigationState.destination = "weekly-muscles" })
             }
         }
-        item(key = "production-workouts") {
+        if (showWorkouts) item(key = "production-workouts") {
             CompactSectionCard(
                 title = "Workouts",
                 subtitle = historyWorkoutsSummarySubtitle(workoutPage),
@@ -7455,6 +7555,8 @@ private fun streakRewardSpec(currentStreakWeeks: Int): RewardVisualSpec = when {
 @Composable
 private fun HistoryOverviewHeader(
     data: HistoryDashboardData,
+    showWorkouts: Boolean,
+    showAdvancedStats: Boolean,
     onOpenWorkouts: () -> Unit,
     onOpenStats: () -> Unit,
     onOpenMilestones: () -> Unit,
@@ -7479,29 +7581,35 @@ private fun HistoryOverviewHeader(
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
                     fontWeight = FontWeight.Medium,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-                    HistoryStatTile(
-                        title = "Workouts",
-                        value = data.totalWorkouts.toString(),
-                        supportingText = if (hasLoggedHistory) {
-                            "${data.totalMinutes} min • ${data.totalSets} sets"
-                        } else {
-                            "Completed sessions appear here."
-                        },
-                        onClick = onOpenWorkouts,
-                        modifier = Modifier.weight(1f),
-                    )
-                    HistoryStatTile(
-                        title = "Milestones",
-                        value = completedMilestones.toString(),
-                        supportingText = if (completedMilestones > 0) {
-                            "Unlocked strength markers."
-                        } else {
-                            "Earn badges from logged effort."
-                        },
-                        onClick = onOpenMilestones,
-                        modifier = Modifier.weight(1f),
-                    )
+                if (showWorkouts || showAdvancedStats) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                        if (showWorkouts) {
+                            HistoryStatTile(
+                                title = "Workouts",
+                                value = data.totalWorkouts.toString(),
+                                supportingText = if (hasLoggedHistory) {
+                                    "${data.totalMinutes} min • ${data.totalSets} sets"
+                                } else {
+                                    "Completed sessions appear here."
+                                },
+                                onClick = onOpenWorkouts,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        if (showAdvancedStats) {
+                            HistoryStatTile(
+                                title = "Milestones",
+                                value = completedMilestones.toString(),
+                                supportingText = if (completedMilestones > 0) {
+                                    "Unlocked strength markers."
+                                } else {
+                                    "Earn badges from logged effort."
+                                },
+                                onClick = onOpenMilestones,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
                     HistoryStatTile(
@@ -7514,17 +7622,19 @@ private fun HistoryOverviewHeader(
                         },
                         modifier = Modifier.weight(1f),
                     )
-                    HistoryStatTile(
-                        title = "Streak",
-                        value = "${data.currentStreakWeeks} week${if (data.currentStreakWeeks == 1) "" else "s"}",
-                        supportingText = if (data.currentStreakWeeks > 0) {
-                            "Best ${data.longestStreakWeeks} week${if (data.longestStreakWeeks == 1) "" else "s"}."
-                        } else {
-                            "Hit weekly goal to start one."
-                        },
-                        onClick = onOpenStreak,
-                        modifier = Modifier.weight(1f),
-                    )
+                    if (showAdvancedStats) {
+                        HistoryStatTile(
+                            title = "Streak",
+                            value = "${data.currentStreakWeeks} week${if (data.currentStreakWeeks == 1) "" else "s"}",
+                            supportingText = if (data.currentStreakWeeks > 0) {
+                                "Best ${data.longestStreakWeeks} week${if (data.longestStreakWeeks == 1) "" else "s"}."
+                            } else {
+                                "Hit weekly goal to start one."
+                            },
+                            onClick = onOpenStreak,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
                 onOpenBountyCards?.let { openCards ->
                     HistoryStatTile(
@@ -7539,17 +7649,21 @@ private fun HistoryOverviewHeader(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                HistoryStatTile(
-                    title = "Stats",
-                    value = "Range view",
-                    supportingText = "Compare all-time, 7-day, and 30-day trends.",
-                    onClick = onOpenStats,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                if (showAdvancedStats) {
+                    HistoryStatTile(
+                        title = "Stats",
+                        value = "Range view",
+                        supportingText = "Compare all-time, 7-day, and 30-day trends.",
+                        onClick = onOpenStats,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
         }
-        data.strengthScore?.let { score ->
-            StrengthScoreCard(summary = score)
+        if (showAdvancedStats) {
+            data.strengthScore?.let { score ->
+                StrengthScoreCard(summary = score)
+            }
         }
         FeatureCard(
             modifier = Modifier
@@ -10628,23 +10742,29 @@ private fun ProfileScreen(
         onSetDevSessionSetSwipeCompleteEnabled = viewModel::setDevSessionSetSwipeCompleteEnabled,
         onSetDevInSessionBountiesEnabled = viewModel::setDevInSessionBountiesEnabled,
         onSetCustomExerciseAiModelId = viewModel::setCustomExerciseAiModelId.takeIf {
-            features.aiEnabled && features.profile.aiSettings
+            resolveProfileFeatureVisibility(features).aiSettings
         },
         onSetTrainingFreshnessThresholdDays = viewModel::setTrainingFreshnessThresholdDays,
         onSetTrainingFreshnessMinimumBucketExercises = viewModel::setTrainingFreshnessMinimumBucketExercises,
         onOpenRestTimerSoundSettings = { openRestTimerSoundSettings(context) },
-        onExportPersonalData = viewModel::preparePersonalDataExport,
-        onImportPersonalData = onImportPersonalData,
-        onDeletePersonalData = viewModel::deleteAllPersonalData,
+        onExportPersonalData = viewModel::preparePersonalDataExport.takeIf {
+            resolveProfileFeatureVisibility(features).dataControls
+        },
+        onImportPersonalData = onImportPersonalData.takeIf {
+            resolveProfileFeatureVisibility(features).dataControls
+        },
+        onDeletePersonalData = viewModel::deleteAllPersonalData.takeIf {
+            resolveProfileFeatureVisibility(features).dataControls
+        },
         onOpenPrivacyPolicy = {
             openExternalUrl(context, "https://www.toastlabs.dev/toastlift/privacy/")
         },
         onOpenDeveloperSettings = { showDeveloperSettingsScreen = true },
         activeFeatureOverrideCount = viewModel.featureFlagOverrides.size,
         showAppearanceSettings = true,
-        showProgramSettings = features.global.workoutPrograms && features.profile.programSettings,
-        showSmartPickerTarget = features.profile.smartPickerTarget,
-        showDeveloperSettings = features.profile.developerSettings,
+        showProgramSettings = resolveProfileFeatureVisibility(features).programSettings,
+        showSmartPickerTarget = resolveProfileFeatureVisibility(features).smartPickerTarget,
+        showDeveloperSettings = resolveProfileFeatureVisibility(features).developerSettings,
         debugSurfaceOverride = debugSurfaceOverride,
     )
 }
@@ -11279,7 +11399,9 @@ private fun ExerciseListCard(
     onOpenExerciseVideos: () -> Unit,
     onAddToExistingTemplate: () -> Unit,
     onCreateTemplateFromExercise: () -> Unit,
-    showPlanningActions: Boolean = true,
+    showBuilderAction: Boolean = true,
+    showTemplateActions: Boolean = true,
+    showFavoriteAction: Boolean = true,
 ) {
     var expanded by remember { mutableStateOf(false) }
     FeatureCard(modifier = Modifier.clickable(onClick = onDetails)) {
@@ -11300,7 +11422,7 @@ private fun ExerciseListCard(
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             MiniTag(exercise.difficulty)
                             MiniTag(exercise.mechanics ?: "Open chain")
-                            if (exercise.favorite) MiniTag("Favorite", accent = MaterialTheme.colorScheme.primaryContainer)
+                            if (showFavoriteAction && exercise.favorite) MiniTag("Favorite", accent = MaterialTheme.colorScheme.primaryContainer)
                             when (exercise.recommendationBias) {
                                 RecommendationBias.MoreOften ->
                                     MiniTag("Preference up", accent = MaterialTheme.colorScheme.primaryContainer)
@@ -11328,17 +11450,21 @@ private fun ExerciseListCard(
                         if (LocalExerciseFamilyEnabled.current) {
                             DropdownMenuItem(text = { Text("Explore family") }, onClick = { expanded = false; onExploreFamily() })
                         }
-                        if (showPlanningActions) {
+                        if (showBuilderAction) {
                             DropdownMenuItem(text = { Text("Add to builder") }, onClick = { expanded = false; onAdd() })
+                        }
+                        if (showTemplateActions) {
                             DropdownMenuItem(text = { Text("Add to existing template") }, onClick = { expanded = false; onAddToExistingTemplate() })
                             DropdownMenuItem(text = { Text("Add to new template") }, onClick = { expanded = false; onCreateTemplateFromExercise() })
                         }
                         DropdownMenuItem(text = { Text("Exercise history") }, onClick = { expanded = false; onOpenExerciseHistory() })
                         DropdownMenuItem(text = { Text("Videos") }, onClick = { expanded = false; onOpenExerciseVideos() })
-                        DropdownMenuItem(
-                            text = { Text(if (exercise.favorite) "Unfavorite" else "Favorite") },
-                            onClick = { expanded = false; onToggleFavorite() },
-                        )
+                        if (showFavoriteAction) {
+                            DropdownMenuItem(
+                                text = { Text(if (exercise.favorite) "Unfavorite" else "Favorite") },
+                                onClick = { expanded = false; onToggleFavorite() },
+                            )
+                        }
                     }
                 }
             }
@@ -11424,12 +11550,12 @@ private fun CompactRow(
 private fun GeneratedWorkoutCard(
     workout: WorkoutPlan,
     recommendationBiasByExerciseId: Map<Long, RecommendationBias>,
-    onSwapGenerated: () -> Unit,
+    onSwapGenerated: (() -> Unit)?,
     onSaveGenerated: (() -> Unit)?,
     onStartGenerated: () -> Unit,
     onShowExerciseDetail: (Long) -> Unit,
-    onAddExercise: () -> Unit,
-    onRemoveExercise: (Long) -> Unit,
+    onAddExercise: (() -> Unit)?,
+    onRemoveExercise: ((Long) -> Unit)?,
     onOpenExerciseHistory: (Long, String) -> Unit,
     onOpenExerciseVideos: (Long, String) -> Unit,
 ) {
@@ -11463,7 +11589,7 @@ private fun GeneratedWorkoutCard(
                     )
                 }
                 Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (canSwapWorkout) {
+                    if (canSwapWorkout && onSwapGenerated != null) {
                         OutlinedButton(onClick = onSwapGenerated) {
                             Text("Swap")
                         }
@@ -11495,16 +11621,18 @@ private fun GeneratedWorkoutCard(
                     equipment = exercise.equipment,
                     recommendationBias = recommendationBiasByExerciseId[exercise.exerciseId] ?: RecommendationBias.Neutral,
                     onShowDetail = { onShowExerciseDetail(exercise.exerciseId) },
-                    onRemove = { onRemoveExercise(exercise.exerciseId) },
+                    onRemove = onRemoveExercise?.let { remove -> { remove(exercise.exerciseId) } },
                     removeLabel = "Remove from My Plan",
                     onOpenExerciseHistory = { onOpenExerciseHistory(exercise.exerciseId, exercise.name) },
                     onOpenExerciseVideos = { onOpenExerciseVideos(exercise.exerciseId, exercise.name) },
                 )
             }
-            TextButtonLike(
-                text = "Add Exercise",
-                onClick = onAddExercise,
-            )
+            onAddExercise?.let { addExercise ->
+                TextButtonLike(
+                    text = "Add Exercise",
+                    onClick = addExercise,
+                )
+            }
             Button(
                 onClick = onStartGenerated,
                 modifier = Modifier.fillMaxWidth(),

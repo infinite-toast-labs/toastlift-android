@@ -117,4 +117,131 @@ class FeatureConfigTest {
         val restored = base.applyOverrides(overrides)
         assertTrue(restored == base)
     }
+
+    @Test
+    fun historyFeatureVisibility_gatesMuscleIndexMovementBalanceAndSubcardsIndependently() {
+        val base = FeatureConfigLoader.fromJson(
+            File("src/zstore/assets/feature-config.zstore.json").readText(),
+            productionDefaults = true,
+        )
+        // Exact user repro: Overview Dashboard + Advanced Stats enabled, Muscle Index & Movement Balance left OFF
+        val config = base.applyOverrides(
+            mapOf(
+                FeatureFlagKey.HISTORY_OVERVIEW_DASHBOARD to true,
+                FeatureFlagKey.HISTORY_ADVANCED_STATS to true,
+            ),
+        )
+        val visibility = resolveHistoryFeatureVisibility(config, devInSessionBountiesEnabled = true)
+        assertTrue(visibility.overviewDashboard)
+        assertTrue(visibility.advancedStats)
+        assertTrue(visibility.workouts)
+        assertTrue(visibility.tokenSystem)
+        assertTrue(visibility.weeklyMuscleTargets)
+        assertFalse(visibility.muscleIndex)
+        assertFalse(visibility.movementBalance)
+        assertFalse(visibility.bountyCards)
+
+        // Turning off tokenSystem, weeklyMuscleTargets, workouts, advancedStats hides each while dashboard stays on
+        val stripped = config.applyOverrides(
+            mapOf(
+                FeatureFlagKey.HISTORY_TOKEN_SYSTEM to false,
+                FeatureFlagKey.HISTORY_WEEKLY_MUSCLE_TARGETS to false,
+                FeatureFlagKey.HISTORY_WORKOUTS to false,
+                FeatureFlagKey.HISTORY_ADVANCED_STATS to false,
+            ),
+        )
+        val strippedVisibility = resolveHistoryFeatureVisibility(stripped, devInSessionBountiesEnabled = true)
+        assertTrue(strippedVisibility.overviewDashboard)
+        assertFalse(strippedVisibility.tokenSystem)
+        assertFalse(strippedVisibility.weeklyMuscleTargets)
+        assertFalse(strippedVisibility.workouts)
+        assertFalse(strippedVisibility.advancedStats)
+
+        // Turning off overviewDashboard cascades off dependent subcards even if individually true
+        val dashboardOff = base.applyOverrides(
+            mapOf(
+                FeatureFlagKey.HISTORY_OVERVIEW_DASHBOARD to false,
+                FeatureFlagKey.HISTORY_ADVANCED_STATS to true,
+                FeatureFlagKey.HISTORY_MUSCLE_INDEX to true,
+                FeatureFlagKey.HISTORY_MOVEMENT_BALANCE to true,
+                FeatureFlagKey.HISTORY_BOUNTY_CARDS to true,
+            ),
+        )
+        val offVisibility = resolveHistoryFeatureVisibility(dashboardOff, devInSessionBountiesEnabled = true)
+        assertFalse(offVisibility.overviewDashboard)
+        assertFalse(offVisibility.advancedStats)
+        assertFalse(offVisibility.muscleIndex)
+        assertFalse(offVisibility.movementBalance)
+        assertFalse(offVisibility.bountyCards)
+    }
+
+    @Test
+    fun screenFeatureVisibility_honorsGlobalMasterSwitchesAndPerScreenToggles() {
+        val full = FeatureConfigLoader.fromJson("""{ "schemaVersion": 1, "releaseName": "debug" }""", productionDefaults = false)
+
+        // Home: global switches override screen switches; per-screen flags hide cards independently
+        val homeRestricted = full.applyOverrides(
+            mapOf(
+                FeatureFlagKey.GLOBAL_WORKOUT_PROGRAMS to false,
+                FeatureFlagKey.GLOBAL_WORKOUT_TEMPLATES to false,
+                FeatureFlagKey.GLOBAL_AI to false,
+                FeatureFlagKey.HOME_AD_HOC_GENERATOR to false,
+                FeatureFlagKey.HOME_TRAINING_FRESHNESS to false,
+                FeatureFlagKey.HOME_RECOVERY_STORY to false,
+                FeatureFlagKey.HOME_COMPLETION_RECEIPT to false,
+            ),
+        )
+        val homeVis = resolveHomeFeatureVisibility(homeRestricted)
+        assertFalse(homeVis.programs)
+        assertFalse(homeVis.templates)
+        assertFalse(homeVis.dailyCoach)
+        assertFalse(homeVis.adHocGenerator)
+        assertFalse(homeVis.trainingFreshness)
+        assertFalse(homeVis.recoveryStory)
+        assertFalse(homeVis.completionReceipt)
+        assertTrue(homeVis.useMinimalLayout)
+
+        // Generate: manualBuilder, workoutEditing, customExercises, aiSearch, adHocGenerator each respect flags
+        val generateRestricted = full.applyOverrides(
+            mapOf(
+                FeatureFlagKey.GENERATE_MANUAL_BUILDER to false,
+                FeatureFlagKey.GENERATE_WORKOUT_EDITING to false,
+                FeatureFlagKey.GENERATE_CUSTOM_EXERCISES to false,
+                FeatureFlagKey.GENERATE_AI_SEARCH to false,
+                FeatureFlagKey.GENERATE_AD_HOC_GENERATOR to false,
+            ),
+        )
+        val genVis = resolveGenerateFeatureVisibility(generateRestricted)
+        assertFalse(genVis.manualBuilder)
+        assertFalse(genVis.workoutEditing)
+        assertFalse(genVis.customExercises)
+        assertFalse(genVis.aiSearch)
+        assertFalse(genVis.adHocGenerator)
+
+        // Library: builderAction and templateActions separate cleanly; favorites gates favorite action
+        val libRestricted = full.applyOverrides(
+            mapOf(
+                FeatureFlagKey.GLOBAL_MANUAL_WORKOUT_BUILDER to false,
+                FeatureFlagKey.GLOBAL_WORKOUT_TEMPLATES to true,
+                FeatureFlagKey.LIBRARY_FAVORITES to false,
+            ),
+        )
+        val libVis = resolveLibraryFeatureVisibility(libRestricted)
+        assertFalse(libVis.builderAction)
+        assertTrue(libVis.templateActions)
+        assertFalse(libVis.favorites)
+
+        // Profile: dataControls toggle hides export/import/delete controls
+        val profileRestricted = full.applyOverrides(
+            mapOf(
+                FeatureFlagKey.PROFILE_DATA_CONTROLS to false,
+                FeatureFlagKey.GLOBAL_AI to false,
+                FeatureFlagKey.GLOBAL_WORKOUT_PROGRAMS to false,
+            ),
+        )
+        val profileVis = resolveProfileFeatureVisibility(profileRestricted)
+        assertFalse(profileVis.dataControls)
+        assertFalse(profileVis.aiSettings)
+        assertFalse(profileVis.programSettings)
+    }
 }
