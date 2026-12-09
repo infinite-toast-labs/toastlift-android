@@ -6083,6 +6083,10 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
             "sheet.active_workout_details",
             "sheet.active_session_filters",
             -> ensureDebugActiveSession(selectFirstExercise = false)
+            "active.workout_overview" -> ensureDebugActiveSession(
+                selectFirstExercise = false,
+                startUnstartedOverviewFixture = true,
+            )
             "active.exercise_logging" -> ensureDebugActiveSession(selectFirstExercise = true)
             "sheet.skipped_exercise_feedback" -> openDebugSkippedExerciseFeedback()
             "sheet.sfr_debrief" -> openDebugSfrDebrief()
@@ -6260,34 +6264,74 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
         )
     }
 
-    private fun ensureDebugActiveSession(selectFirstExercise: Boolean) {
+    private fun ensureDebugActiveSession(
+        selectFirstExercise: Boolean,
+        startUnstartedOverviewFixture: Boolean = false,
+    ) {
         if (uiState.activeSession != null) {
             if (selectFirstExercise) {
                 uiState = uiState.copy(activeSessionExerciseIndex = 0)
             }
             return
         }
-        val exercises = debugCatalogExercises(limit = 2)
-        val session = debugActiveSession(exercises)
+        val exercises = if (startUnstartedOverviewFixture) {
+            debugActiveOverviewCatalogExercises()
+        } else {
+            debugCatalogExercises(limit = 2)
+        }
+        val session = debugActiveSession(
+            exercises = exercises,
+            includeInitialCompletedSet = !startUnstartedOverviewFixture,
+        )
+        val debugBiasOverrides = if (startUnstartedOverviewFixture) {
+            exercises.take(2).associate { it.id to RecommendationBias.MoreOften }
+        } else {
+            emptyMap()
+        }
         uiState = uiState.copy(
             activeSession = session,
             activeSessionExerciseDetailsById = loadActiveSessionExerciseDetails(session),
             activeSessionExerciseIndex = if (selectFirstExercise) 0 else null,
+            recommendationBiasByExerciseId = uiState.recommendationBiasByExerciseId + debugBiasOverrides,
         )
     }
 
-    private fun debugActiveSession(exercises: List<ExerciseSummary>): ActiveSession =
-        ActiveSession(
+    private fun debugActiveOverviewCatalogExercises(): List<ExerciseSummary> {
+        val preferredQueries = listOf(
+            "Machine Shoulder (Military) Press",
+            "Leverage Decline Chest Press",
+            "Single Arm Cable Reverse Grip Tricep Pushdown",
+        )
+        val matched = preferredQueries.mapNotNull { query ->
+            val results = container.catalogRepository.searchExercises(query = query, limit = 5)
+            results.firstOrNull { it.name.equals(query, ignoreCase = true) } ?: results.firstOrNull()
+        }.distinctBy(ExerciseSummary::id)
+        if (matched.size >= 3) return matched
+        val fallback = debugCatalogExercises(limit = 3)
+        return (matched + fallback).distinctBy(ExerciseSummary::id).take(3)
+    }
+
+    private fun debugActiveSession(
+        exercises: List<ExerciseSummary>,
+        includeInitialCompletedSet: Boolean = true,
+    ): ActiveSession {
+        val startedAt = Instant.now().minusSeconds(95).toString()
+        val setCounts = listOf(4, 3, 4)
+        val repTargets = listOf("8-12", "10-14", "13-18")
+        val targetWeights = listOf("135", "185", "42.5")
+        return ActiveSession(
             title = "Debug Workout",
             origin = "appreveal_debug",
             locationModeId = uiState.profile?.activeLocationModeId ?: 1L,
-            startedAtUtc = "2026-07-03T12:00:00Z",
+            startedAtUtc = startedAt,
             focusKey = FORMULA_A_UPPER_PUSH_STRENGTH_FOCUS_KEY,
-            subtitle = "1/4 sets complete",
+            subtitle = if (includeInitialCompletedSet) "1/4 sets complete" else "Upper Push",
             estimatedMinutes = 45,
             sessionFormat = "Debug",
             exercises = exercises.mapIndexed { exerciseIndex, exercise ->
-                val setCount = if (exerciseIndex == 0) 4 else 3
+                val setCount = setCounts.getOrElse(exerciseIndex) { 3 }
+                val targetReps = if (includeInitialCompletedSet) "8-10" else repTargets.getOrElse(exerciseIndex) { "8-12" }
+                val presetWeight = if (includeInitialCompletedSet) "45" else targetWeights.getOrElse(exerciseIndex) { "65" }
                 SessionExercise(
                     exerciseId = exercise.id,
                     name = exercise.name,
@@ -6296,23 +6340,24 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
                     equipment = exercise.equipment,
                     restSeconds = 90,
                     sets = (1..setCount).map { setNumber ->
-                        val completed = exerciseIndex == 0 && setNumber == 1
+                        val completed = includeInitialCompletedSet && exerciseIndex == 0 && setNumber == 1
                         SessionSet(
                             setNumber = setNumber,
-                            targetReps = "8-10",
-                            recommendedReps = 8,
-                            recommendedWeight = "45",
+                            targetReps = targetReps,
+                            recommendedReps = 10,
+                            recommendedWeight = presetWeight,
                             reps = if (completed) "8" else "",
-                            weight = if (completed) "45" else "",
+                            weight = if (completed || !includeInitialCompletedSet) presetWeight else "",
                             completed = completed,
-                            completedAtUtc = if (completed) "2026-07-03T12:08:00Z" else null,
+                            completedAtUtc = if (completed) Instant.now().minusSeconds(20).toString() else null,
                         )
                     },
                     activitySequence = exerciseIndex + 1,
-                    notes = if (exerciseIndex == 0) "Debug fixture: one completed set." else "",
+                    notes = if (includeInitialCompletedSet && exerciseIndex == 0) "Debug fixture: one completed set." else "",
                 )
             },
         )
+    }
 
     private fun debugHistoryDetail(): HistoryDetail {
         val exercises = debugCatalogExercises(limit = 2)

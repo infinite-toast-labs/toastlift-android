@@ -205,6 +205,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontFamily
@@ -1215,7 +1216,8 @@ fun ToastLiftApp(
     LaunchedEffect(debugSurfaceOverride, state.libraryResults, state.history) {
         if (
             debugSurfaceOverride?.startsWith("sheet.", ignoreCase = true) == true ||
-            debugSurfaceOverride.equals("active.exercise_logging", ignoreCase = true)
+            debugSurfaceOverride.equals("active.exercise_logging", ignoreCase = true) ||
+            debugSurfaceOverride.equals("active.workout_overview", ignoreCase = true)
         ) {
             viewModel.openDebugSheetSurface(debugSurfaceOverride)
         }
@@ -5814,58 +5816,62 @@ private fun ExerciseFamilyCandidateCard(
                 Text(candidate.relationshipLabel, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                 ExerciseAttributeText(exercise = candidate.exercise)
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onExplore()
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onExplore()
+                },
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AccountTree,
+                    contentDescription = "Explore ${candidate.exercise.name} family",
+                )
+            }
+            IconButton(onClick = onAddToBuilder) {
+                Icon(
+                    imageVector = Icons.Rounded.FitnessCenter,
+                    contentDescription = "Add ${candidate.exercise.name} to builder",
+                )
+            }
+            IconButton(onClick = onToggleFavorite) {
+                Icon(
+                    imageVector = if (candidate.exercise.favorite) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                    contentDescription = if (candidate.exercise.favorite) {
+                        "Unfavorite ${candidate.exercise.name}"
+                    } else {
+                        "Favorite ${candidate.exercise.name}"
                     },
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AccountTree,
-                        contentDescription = "Explore ${candidate.exercise.name} family",
+                    tint = if (candidate.exercise.favorite) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Box {
+                IconButton(onClick = { expanded = true }) {
+                    Text(
+                        "⋮",
+                        modifier = Modifier.semantics { contentDescription = "Exercise actions" },
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                IconButton(onClick = onAddToBuilder) {
-                    Icon(
-                        imageVector = Icons.Rounded.FitnessCenter,
-                        contentDescription = "Add ${candidate.exercise.name} to builder",
+                DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                    DropdownMenuItem(text = { Text("Explore family") }, onClick = { expanded = false; onExplore() })
+                    DropdownMenuItem(text = { Text("Details") }, onClick = { expanded = false; onShowDetail() })
+                    DropdownMenuItem(text = { Text("Add to builder") }, onClick = { expanded = false; onAddToBuilder() })
+                    DropdownMenuItem(text = { Text("Add to My Plan") }, onClick = { expanded = false; onAddToMyPlan() })
+                    DropdownMenuItem(text = { Text("Add to existing template") }, onClick = { expanded = false; onAddToExistingTemplate() })
+                    DropdownMenuItem(text = { Text("Add to new template") }, onClick = { expanded = false; onCreateTemplateFromExercise() })
+                    DropdownMenuItem(text = { Text("Exercise history") }, onClick = { expanded = false; onOpenExerciseHistory() })
+                    DropdownMenuItem(text = { Text("Videos") }, onClick = { expanded = false; onOpenExerciseVideos() })
+                    DropdownMenuItem(
+                        text = { Text(if (candidate.exercise.favorite) "Unfavorite" else "Favorite") },
+                        onClick = { expanded = false; onToggleFavorite() },
                     )
-                }
-                IconButton(onClick = onToggleFavorite) {
-                    Icon(
-                        imageVector = if (candidate.exercise.favorite) Icons.Rounded.Star else Icons.Rounded.StarOutline,
-                        contentDescription = if (candidate.exercise.favorite) {
-                            "Unfavorite ${candidate.exercise.name}"
-                        } else {
-                            "Favorite ${candidate.exercise.name}"
-                        },
-                        tint = if (candidate.exercise.favorite) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Box {
-                    IconButton(onClick = { expanded = true }) {
-                        Text(
-                            "⋮",
-                            modifier = Modifier.semantics { contentDescription = "Exercise actions" },
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                        DropdownMenuItem(text = { Text("Explore family") }, onClick = { expanded = false; onExplore() })
-                        DropdownMenuItem(text = { Text("Details") }, onClick = { expanded = false; onShowDetail() })
-                        DropdownMenuItem(text = { Text("Add to builder") }, onClick = { expanded = false; onAddToBuilder() })
-                        DropdownMenuItem(text = { Text("Add to My Plan") }, onClick = { expanded = false; onAddToMyPlan() })
-                        DropdownMenuItem(text = { Text("Add to existing template") }, onClick = { expanded = false; onAddToExistingTemplate() })
-                        DropdownMenuItem(text = { Text("Add to new template") }, onClick = { expanded = false; onCreateTemplateFromExercise() })
-                        DropdownMenuItem(text = { Text("Exercise history") }, onClick = { expanded = false; onOpenExerciseHistory() })
-                        DropdownMenuItem(text = { Text("Videos") }, onClick = { expanded = false; onOpenExerciseVideos() })
-                        DropdownMenuItem(
-                            text = { Text(if (candidate.exercise.favorite) "Unfavorite" else "Favorite") },
-                            onClick = { expanded = false; onToggleFavorite() },
-                        )
-                    }
                 }
             }
         }
@@ -8064,16 +8070,18 @@ private fun HistoryWeekDayCell(
         },
     ) {
         Column(
-            modifier = Modifier.padding(vertical = 12.dp, horizontal = 6.dp),
+            modifier = Modifier.padding(vertical = 12.dp, horizontal = 2.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(day.date.dayOfMonth.toString(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Text(
                 if (hasWorkout) "${day.workoutCount}x" else "Rest",
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelSmall,
                 color = if (hasWorkout) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false,
             )
         }
     }
@@ -9348,21 +9356,23 @@ private fun HistoryStatTile(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
+                .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                MiniTag(text = title, accent = accent.color)
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    MiniTag(text = title, accent = accent.color)
+                }
                 if (onClick != null) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f),
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }
@@ -16861,9 +16871,7 @@ private fun SessionExerciseRow(
                         color = summaryColor,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = if (completedSets > 0) FontWeight.SemiBold else FontWeight.Medium,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
+                        softWrap = true,
                     )
                 }
                 RecommendationBiasIndicator(recommendationBias)
@@ -19769,27 +19777,52 @@ private fun StatRail(
     compactValues: Boolean = false,
 ) {
     val valueStyle = if (compactValues) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-        val metricLabelAccent = MaterialTheme.colorScheme.primary.copy(
-            alpha = if (LocalToastLiftIsDarkTheme.current) 0.28f else 0.18f,
-        )
-        items.forEach { (label, value, suffix) ->
-            val cardContainer = MaterialTheme.colorScheme.surface
-            val cardPrimary = readableTextColorFor(cardContainer)
-            val cardSecondary = readableMutedTextColorFor(cardContainer)
-            Card(
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = cardContainer,
-                    contentColor = cardPrimary,
-                ),
-                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-            ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    StatRailMetricTag(label = label, accent = metricLabelAccent)
-                    Text(value, style = valueStyle, fontWeight = valueFontWeight, maxLines = 1, color = cardPrimary)
-                    Text(suffix, style = MaterialTheme.typography.bodySmall, color = cardSecondary, maxLines = 1)
+    val metricLabelAccent = MaterialTheme.colorScheme.primary.copy(
+        alpha = if (LocalToastLiftIsDarkTheme.current) 0.28f else 0.18f,
+    )
+    val rows = if (items.size >= 4) items.chunked(2) else listOf(items)
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+        rows.forEach { rowItems ->
+            val isThreeCol = rowItems.size >= 3
+            val cardPadding = if (isThreeCol) 8.dp else 12.dp
+            val rowSpacing = if (isThreeCol) 8.dp else 10.dp
+            val rowHasSuffix = rowItems.any { it.third.isNotBlank() }
+            Row(horizontalArrangement = Arrangement.spacedBy(rowSpacing), modifier = Modifier.fillMaxWidth()) {
+                rowItems.forEach { (label, value, suffix) ->
+                    val cardContainer = MaterialTheme.colorScheme.surface
+                    val cardPrimary = readableTextColorFor(cardContainer)
+                    val cardSecondary = readableMutedTextColorFor(cardContainer)
+                    Card(
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = cardContainer,
+                            contentColor = cardPrimary,
+                        ),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(cardPadding),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            StatRailMetricTag(label = label, accent = metricLabelAccent)
+                            Text(
+                                value,
+                                style = valueStyle,
+                                fontWeight = valueFontWeight,
+                                softWrap = true,
+                                color = cardPrimary,
+                            )
+                            if (rowHasSuffix) {
+                                Text(
+                                    suffix,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cardSecondary,
+                                    softWrap = true,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -19805,9 +19838,9 @@ private fun StatRailMetricTag(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(50))
+            .clip(RoundedCornerShape(10.dp))
             .background(colors.container)
-            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .padding(horizontal = 4.dp, vertical = 4.dp)
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
@@ -19816,12 +19849,12 @@ private fun StatRailMetricTag(
             color = colors.content,
             fontFamily = MonoFamily,
             fontSize = 8.sp,
-            lineHeight = 9.sp,
-            letterSpacing = 0.06.em,
+            lineHeight = 10.sp,
+            letterSpacing = 0.02.em,
             fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Clip,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            softWrap = true,
         )
     }
 }
@@ -20571,15 +20604,17 @@ private fun LeadingBadge(
 private fun MiniTag(
     text: String,
     accent: Color = MaterialTheme.colorScheme.primary,
+    modifier: Modifier = Modifier,
 ) {
     val colors = toneChipColors(tint = accent)
     // DESIGN.md §5 MiniTag shape/spacing with contrast-safe text over
-    // the composited accent tint.
+    // the composited accent tint. Uses a 12.dp radius so single-line tags
+    // stay pill-shaped while long cues wrap cleanly without ellipsis.
     Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(50))
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
             .background(colors.container)
-            .padding(horizontal = 10.dp, vertical = 4.dp),
+            .padding(horizontal = 8.dp, vertical = 4.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -20587,12 +20622,10 @@ private fun MiniTag(
             color = colors.content,
             fontFamily = MonoFamily,
             fontSize = 9.sp,
-            lineHeight = 10.sp,
-            letterSpacing = 0.15.em,
+            lineHeight = 12.sp,
+            letterSpacing = 0.08.em,
             fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
+            softWrap = true,
         )
     }
 }
