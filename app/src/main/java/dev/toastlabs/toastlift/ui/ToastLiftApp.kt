@@ -196,6 +196,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -240,6 +241,7 @@ import dev.toastlabs.toastlift.data.ExerciseDetail
 import dev.toastlabs.toastlift.data.ExerciseHistoryDetail
 import dev.toastlabs.toastlift.data.ExerciseIntensityCategory
 import dev.toastlabs.toastlift.data.ExerciseIntensityFilter
+import dev.toastlabs.toastlift.data.resolvedIntensityCategory
 import dev.toastlabs.toastlift.data.ExercisePerformanceStats
 import dev.toastlabs.toastlift.data.ExercisePreviousSetPerformance
 import dev.toastlabs.toastlift.data.AdherenceCurrencyTrend
@@ -1255,6 +1257,7 @@ fun ToastLiftApp(
                     customExerciseDraft = state.customExerciseDraft,
                     onOpenExercise = viewModel::openSessionExercise,
                     onShowExerciseDetail = viewModel::showExerciseDetail,
+                    onOpenExerciseHistory = viewModel::openExerciseHistory,
                     onCloseExercise = viewModel::closeSessionExercise,
                     onPickNextExercise = viewModel::pickNextSessionExercise,
                     onOpenAddExercise = viewModel::openActiveSessionAddExercise,
@@ -1306,6 +1309,7 @@ fun ToastLiftApp(
                     onCancelRestTimer = viewModel::cancelRestTimer,
                     onDismissRestTimer = viewModel::dismissFinishedRestTimer,
                     onTogglePauseSession = viewModel::toggleSessionPause,
+                    onUpdateIntensityCategory = viewModel::updateActiveSessionIntensityCategory,
                     onUpdateExerciseRir = viewModel::updateSessionExerciseRepsInReserve,
                     onFinishExercise = viewModel::finishSessionExercise,
                     onCompleteSession = viewModel::completeSession,
@@ -1455,6 +1459,7 @@ fun ToastLiftApp(
                                                 onAddExerciseToExistingTemplate = viewModel::addExerciseToExistingTemplate,
                                                 onCreateTemplateFromExercise = viewModel::createTemplateFromExercise,
                                                 onManualNameChange = viewModel::updateManualWorkoutName,
+                                                onManualIntensityCategoryChange = viewModel::updateManualWorkoutIntensityCategory,
                                                 onRemoveManualExercise = viewModel::removeBuilderExercise,
                                                 onAddExercisesToBuilder = viewModel::addExercisesToBuilder,
                                                 onStartManualWorkout = viewModel::startManualWorkout,
@@ -1584,6 +1589,7 @@ fun ToastLiftApp(
                                             onAddExerciseToExistingTemplate = viewModel::addExerciseToExistingTemplate,
                                             onCreateTemplateFromExercise = viewModel::createTemplateFromExercise,
                                             onManualNameChange = viewModel::updateManualWorkoutName,
+                                            onManualIntensityCategoryChange = viewModel::updateManualWorkoutIntensityCategory,
                                             onRemoveManualExercise = viewModel::removeBuilderExercise,
                                             onAddExercisesToBuilder = viewModel::addExercisesToBuilder,
                                             onStartManualWorkout = viewModel::startManualWorkout,
@@ -2413,7 +2419,6 @@ private fun TodayScreen(
                 FreshnessReEntryCard(
                     state = reEntry,
                     onStart = onStartFreshnessReEntry,
-                    onEditFirst = onOpenGenerate,
                     onOpenFreshness = { showTrainingFreshnessDashboard = true },
                 )
             }
@@ -2500,7 +2505,6 @@ private fun TodayScreen(
                 FreshnessReEntryCard(
                     state = reEntry,
                     onStart = onStartFreshnessReEntry,
-                    onEditFirst = onOpenGenerate,
                     onOpenFreshness = { showTrainingFreshnessDashboard = true },
                 )
             } else {
@@ -2637,7 +2641,6 @@ private fun MinimalTodayScreen(
             FreshnessReEntryCard(
                 state = reEntry,
                 onStart = onStartFreshnessReEntry,
-                onEditFirst = onGenerate,
                 onOpenFreshness = onOpenFreshness,
             )
         } else if (showTrainingFreshness) {
@@ -3978,7 +3981,6 @@ private fun TodayCompletionMeterCard(model: TodayCompletionFeedbackModel) {
 private fun FreshnessReEntryCard(
     state: FreshnessReEntryState,
     onStart: () -> Unit,
-    onEditFirst: () -> Unit,
     onOpenFreshness: () -> Unit,
 ) {
     val accent = when (state.mode) {
@@ -4125,18 +4127,33 @@ private fun FreshnessReEntryCard(
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TextButton(onClick = onOpenFreshness) {
-                        Icon(imageVector = Icons.Rounded.QueryStats, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Freshness")
-                    }
-                    TextButton(onClick = onEditFirst) {
-                        Icon(imageVector = Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Edit first")
+                    OutlinedButton(
+                        onClick = onOpenFreshness,
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+                                .compositeOver(MaterialTheme.colorScheme.surface),
+                            contentColor = MaterialTheme.colorScheme.primary,
+                        ),
+                        border = BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                        ),
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.QueryStats,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Freshness",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
                     }
                 }
             }
@@ -4723,6 +4740,7 @@ private fun GenerateScreen(
     onAddExerciseToExistingTemplate: (Long, ExerciseSummary) -> Unit,
     onCreateTemplateFromExercise: (String, ExerciseSummary) -> Unit,
     onManualNameChange: (String) -> Unit,
+    onManualIntensityCategoryChange: (ExerciseIntensityCategory) -> Unit,
     onRemoveManualExercise: (Long) -> Unit,
     onAddExercisesToBuilder: (List<ExerciseSummary>) -> Unit,
     onStartManualWorkout: () -> Unit,
@@ -4983,6 +5001,11 @@ private fun GenerateScreen(
                 singleLine = true,
                 label = { Text("Workout name") },
             )
+            WorkoutIntensityCategorySelector(
+                label = "Workout intensity",
+                selected = state.manualWorkoutIntensityCategory,
+                onSelect = onManualIntensityCategoryChange,
+            )
             if (state.manualWorkoutItems.isEmpty()) {
                 SuggestionRow(
                     title = "Builder is empty",
@@ -5004,11 +5027,13 @@ private fun GenerateScreen(
     if (showBuilderSheet) {
         ManualBuilderSheet(
             title = state.manualWorkoutName,
+            intensityCategory = state.manualWorkoutIntensityCategory,
             isEditingTemplate = state.editingTemplateId != null,
             items = state.manualWorkoutItems,
             recommendationBiasByExerciseId = state.recommendationBiasByExerciseId,
             onDismiss = { showBuilderSheet = false },
             onTitleChange = onManualNameChange,
+            onIntensityCategoryChange = onManualIntensityCategoryChange,
             onRemoveExercise = onRemoveManualExercise,
             onAddExercise = {
                 showBuilderSheet = false
@@ -11591,12 +11616,14 @@ private fun SwapWorkoutSheet(
 @Composable
 private fun ManualBuilderSheet(
     title: String,
+    intensityCategory: ExerciseIntensityCategory = ExerciseIntensityCategory.STANDARD,
     isEditingTemplate: Boolean,
     items: List<WorkoutExercise>,
     recommendationBiasByExerciseId: Map<Long, RecommendationBias>,
     onDismiss: () -> Unit,
     protectBackGesture: Boolean = false,
     onTitleChange: ((String) -> Unit)? = null,
+    onIntensityCategoryChange: ((ExerciseIntensityCategory) -> Unit)? = null,
     onRemoveExercise: (Long) -> Unit,
     onAddExercise: () -> Unit,
     onOpenExerciseHistory: (Long, String) -> Unit,
@@ -11629,6 +11656,13 @@ private fun ManualBuilderSheet(
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     label = { Text("Workout name") },
+                )
+            }
+            onIntensityCategoryChange?.let { updateIntensityCategory ->
+                WorkoutIntensityCategorySelector(
+                    label = "Workout intensity",
+                    selected = intensityCategory,
+                    onSelect = updateIntensityCategory,
                 )
             }
             if (items.isEmpty()) {
@@ -13324,6 +13358,7 @@ private fun ActiveSessionScreen(
     customExerciseDraft: CustomExerciseDraft?,
     onOpenExercise: (Int) -> Unit,
     onShowExerciseDetail: (Long) -> Unit,
+    onOpenExerciseHistory: (Long, String) -> Unit,
     onCloseExercise: () -> Unit,
     onPickNextExercise: (String?, String?, String?, String?, String?) -> Unit,
     onOpenAddExercise: () -> Unit,
@@ -13375,6 +13410,7 @@ private fun ActiveSessionScreen(
     onCancelRestTimer: () -> Unit,
     onDismissRestTimer: () -> Unit,
     onTogglePauseSession: () -> Unit,
+    onUpdateIntensityCategory: (ExerciseIntensityCategory) -> Unit,
     onUpdateExerciseRir: (Int, Int) -> Unit,
     onFinishExercise: (Int) -> Unit,
     onCompleteSession: () -> Unit,
@@ -13514,6 +13550,7 @@ private fun ActiveSessionScreen(
             exerciseIndex = requireNotNull(selectedExerciseIndex),
             onBack = onCloseExercise,
             onShowExerciseDetail = { onShowExerciseDetail(selectedExercise.exerciseId) },
+            onOpenExerciseHistory = { onOpenExerciseHistory(selectedExercise.exerciseId, selectedExercise.name) },
             onValueChange = onValueChange,
             onWorkUnitValueChange = onWorkUnitValueChange,
             onApplyWeightToNextIncompleteSet = onApplyWeightToNextIncompleteSet,
@@ -13839,6 +13876,7 @@ private fun ActiveSessionScreen(
             elapsed = elapsed,
             isPaused = session.isPaused,
             progressMetrics = progressMetrics,
+            onUpdateIntensityCategory = onUpdateIntensityCategory,
             onOpenExercise = { index ->
                 showWorkoutDetailsSheet = false
                 onOpenExercise(index)
@@ -15129,6 +15167,7 @@ private fun ActiveWorkoutDetailsSheet(
     elapsed: String,
     isPaused: Boolean,
     progressMetrics: ActiveWorkoutProgressMetrics,
+    onUpdateIntensityCategory: (ExerciseIntensityCategory) -> Unit,
     onOpenExercise: (Int) -> Unit,
     onOpenMuscleTargetPicker: (String?, String?) -> Unit,
     forceExpanded: Boolean = false,
@@ -15198,7 +15237,11 @@ private fun ActiveWorkoutDetailsSheet(
                         label = "Expected volume",
                         value = expectedVolume?.let(::formatVolume) ?: "Not enough weight targets yet",
                     )
-                    ActiveWorkoutDetailRow(label = "Expected intensity", value = activeSessionIntensityLabel(session))
+                    WorkoutIntensityCategorySelector(
+                        label = "Expected intensity",
+                        selected = session.resolvedIntensityCategory(),
+                        onSelect = onUpdateIntensityCategory,
+                    )
                     session.sessionFormat?.takeIf { it.isNotBlank() }?.let {
                         ActiveWorkoutDetailRow(label = "Session format", value = it)
                     }
@@ -16399,6 +16442,77 @@ private fun ActiveWorkoutDetailRow(label: String, value: String) {
     }
 }
 
+@Composable
+internal fun WorkoutIntensityCategorySelector(
+    label: String,
+    selected: ExerciseIntensityCategory,
+    onSelect: (ExerciseIntensityCategory) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val surface = MaterialTheme.colorScheme.surface
+    val accent = MaterialTheme.colorScheme.primary
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ExerciseIntensityCategory.entries.forEach { category ->
+                val isSelected = selected == category
+                val container = if (isSelected) {
+                    accent.copy(alpha = 0.14f).compositeOver(surface)
+                } else {
+                    surface
+                }
+                val contentColor = if (isSelected) {
+                    accent
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                val borderColor = if (isSelected) {
+                    accent.copy(alpha = 0.56f)
+                } else {
+                    MaterialTheme.colorScheme.outline.copy(alpha = 0.30f)
+                }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(container)
+                        .border(BorderStroke(1.dp, borderColor), RoundedCornerShape(10.dp))
+                        .clickable(role = Role.Tab) { onSelect(category) }
+                        .semantics {
+                            this.selected = isSelected
+                            contentDescription = "${category.label} workout intensity"
+                        }
+                        .heightIn(min = 36.dp)
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = category.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        color = contentColor,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
 internal fun activeSessionExpectedRepSummary(session: ActiveSession): String {
     val totals = session.exercises
         .flatMap(SessionExercise::sets)
@@ -16435,6 +16549,7 @@ internal fun activeSessionExpectedLoadVolume(session: ActiveSession): Double? {
 }
 
 internal fun activeSessionIntensityLabel(session: ActiveSession): String {
+    session.intensityCategory?.let { return it.label }
     return when (intensityPrescriptionIntentForFocusKey(session.focusKey)) {
         dev.toastlabs.toastlift.data.IntensityPrescriptionIntent.HEAVY -> "Heavy"
         dev.toastlabs.toastlift.data.IntensityPrescriptionIntent.HIGH_REPS -> "High reps"
@@ -16845,6 +16960,7 @@ private fun SessionExerciseDetailScreen(
     exerciseIndex: Int,
     onBack: () -> Unit,
     onShowExerciseDetail: () -> Unit,
+    onOpenExerciseHistory: () -> Unit,
     onValueChange: (Int, Int, String, Boolean) -> Unit,
     onWorkUnitValueChange: (Int, Int, String, String) -> Unit,
     onApplyWeightToNextIncompleteSet: (Int, Double) -> Unit,
@@ -16959,6 +17075,13 @@ private fun SessionExerciseDetailScreen(
                             imageVector = if (hideTargetImpact) Icons.Rounded.CenterFocusWeak else Icons.Rounded.CenterFocusStrong,
                             contentDescription = if (hideTargetImpact) "Show Target Impact" else "Hide Target Impact",
                             tint = if (hideTargetImpact) heroUtilityColor else MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    IconButton(onClick = onOpenExerciseHistory) {
+                        Icon(
+                            imageVector = Icons.Rounded.History,
+                            contentDescription = "Exercise history",
+                            tint = heroUtilityColor,
                         )
                     }
                     OutlinedButton(

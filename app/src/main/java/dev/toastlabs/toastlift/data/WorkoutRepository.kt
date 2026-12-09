@@ -630,9 +630,9 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                 """
                 INSERT INTO active_workouts (
                     active_workout_id, title, origin_type, location_mode_id, started_at_utc, focus_key,
-                    subtitle, estimated_minutes, session_format, selected_exercise_index,
+                    intensity_category, subtitle, estimated_minutes, session_format, selected_exercise_index,
                     is_paused, paused_at_utc, accumulated_paused_seconds
-                ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """.trimIndent(),
                 arrayOf(
                     session.title,
@@ -640,6 +640,7 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                     session.locationModeId,
                     session.startedAtUtc,
                     session.focusKey,
+                    session.intensityCategory?.storageKey,
                     session.subtitle,
                     session.estimatedMinutes,
                     session.sessionFormat,
@@ -721,6 +722,7 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                 location_mode_id,
                 started_at_utc,
                 focus_key,
+                intensity_category,
                 subtitle,
                 estimated_minutes,
                 session_format,
@@ -740,14 +742,15 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                 locationModeId = cursor.getLong(2),
                 startedAtUtc = cursor.getString(3),
                 focusKey = cursor.getString(4),
-                subtitle = cursor.getString(5).orEmpty(),
-                estimatedMinutes = if (cursor.isNull(6)) null else cursor.getInt(6),
-                sessionFormat = cursor.getStringOrNull(7),
+                intensityCategory = parseOptionalExerciseIntensityCategory(cursor.getStringOrNull(5)),
+                subtitle = cursor.getString(6).orEmpty(),
+                estimatedMinutes = if (cursor.isNull(7)) null else cursor.getInt(7),
+                sessionFormat = cursor.getStringOrNull(8),
                 exercises = emptyList(),
-                isPaused = cursor.getInt(9) == 1,
-                pausedAtUtc = cursor.getStringOrNull(10),
-                accumulatedPausedSeconds = cursor.getInt(11),
-            ) to if (cursor.isNull(8)) null else cursor.getInt(8)
+                isPaused = cursor.getInt(10) == 1,
+                pausedAtUtc = cursor.getStringOrNull(11),
+                accumulatedPausedSeconds = cursor.getInt(12),
+            ) to if (cursor.isNull(9)) null else cursor.getInt(9)
         }
         val exercises = db.rawQuery(
             """
@@ -1024,9 +1027,9 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                 """
                 INSERT INTO abandoned_workouts (
                     abandoned_workout_id, title, origin_type, location_mode_id, started_at_utc, focus_key,
-                    subtitle, estimated_minutes, session_format, is_paused, paused_at_utc,
+                    intensity_category, subtitle, estimated_minutes, session_format, is_paused, paused_at_utc,
                     accumulated_paused_seconds
-                ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """.trimIndent(),
                 arrayOf(
                     session.title,
@@ -1034,6 +1037,7 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                     session.locationModeId,
                     session.startedAtUtc,
                     session.focusKey,
+                    session.intensityCategory?.storageKey,
                     session.subtitle,
                     session.estimatedMinutes,
                     session.sessionFormat,
@@ -1113,6 +1117,7 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                 location_mode_id,
                 started_at_utc,
                 focus_key,
+                intensity_category,
                 subtitle,
                 estimated_minutes,
                 session_format,
@@ -1131,12 +1136,13 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                 cursor.getLong(2).toString(),
                 cursor.getString(3),
                 cursor.getString(4),
-                cursor.getString(5).orEmpty(),
-                if (cursor.isNull(6)) "" else cursor.getInt(6).toString(),
-                cursor.getStringOrNull(7).orEmpty(),
-                if (cursor.getInt(8) == 1) "1" else "0",
-                cursor.getStringOrNull(9).orEmpty(),
-                cursor.getInt(10).toString(),
+                cursor.getStringOrNull(5).orEmpty(),
+                cursor.getString(6).orEmpty(),
+                if (cursor.isNull(7)) "" else cursor.getInt(7).toString(),
+                cursor.getStringOrNull(8).orEmpty(),
+                if (cursor.getInt(9) == 1) "1" else "0",
+                cursor.getStringOrNull(10).orEmpty(),
+                cursor.getInt(11).toString(),
             )
         }
         val exercises = db.rawQuery(
@@ -1220,13 +1226,14 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
             locationModeId = header[2].toLong(),
             startedAtUtc = header[3],
             focusKey = header[4],
-            subtitle = header[5],
-            estimatedMinutes = header[6].toIntOrNull(),
-            sessionFormat = header[7].ifBlank { null },
+            intensityCategory = parseOptionalExerciseIntensityCategory(header[5]),
+            subtitle = header[6],
+            estimatedMinutes = header[7].toIntOrNull(),
+            sessionFormat = header[8].ifBlank { null },
             exercises = exercises,
-            isPaused = header[8] == "1",
-            pausedAtUtc = header[9].ifBlank { null },
-            accumulatedPausedSeconds = header[10].toIntOrNull() ?: 0,
+            isPaused = header[9] == "1",
+            pausedAtUtc = header[10].ifBlank { null },
+            accumulatedPausedSeconds = header[11].toIntOrNull() ?: 0,
         )
     }
 

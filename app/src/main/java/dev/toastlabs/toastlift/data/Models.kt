@@ -416,12 +416,16 @@ data class WorkoutPlan(
     val estimatedMinutes: Int,
     val origin: String,
     val focusKey: String? = null,
+    val intensityCategory: ExerciseIntensityCategory? = null,
     val exercises: List<WorkoutExercise>,
     val sessionFormat: String? = null,
     val muscleInsights: List<WorkoutMuscleInsight> = emptyList(),
     val movementInsights: List<WorkoutMovementInsight> = emptyList(),
     val decisionSummary: List<String> = emptyList(),
 )
+
+fun WorkoutPlan.resolvedIntensityCategory(): ExerciseIntensityCategory =
+    intensityCategory ?: exerciseIntensityCategoryForFocusKey(focusKey)
 
 data class TemplateSummary(
     val id: Long,
@@ -756,13 +760,17 @@ enum class ExerciseIntensityFilter(val label: String) {
     HIGH_REPS("High Rep"),
 }
 
-fun parseExerciseIntensityCategory(raw: String?): ExerciseIntensityCategory {
+fun parseOptionalExerciseIntensityCategory(raw: String?): ExerciseIntensityCategory? {
     return when (raw?.trim()?.uppercase()) {
+        "STANDARD" -> ExerciseIntensityCategory.STANDARD
         "HEAVY" -> ExerciseIntensityCategory.HEAVY
         "HIGH_REPS", "HIGH_REP" -> ExerciseIntensityCategory.HIGH_REPS
-        else -> ExerciseIntensityCategory.STANDARD
+        else -> null
     }
 }
+
+fun parseExerciseIntensityCategory(raw: String?): ExerciseIntensityCategory =
+    parseOptionalExerciseIntensityCategory(raw) ?: ExerciseIntensityCategory.STANDARD
 
 fun exerciseIntensityCategoryForFocusKey(focusKey: String?): ExerciseIntensityCategory {
     return when (intensityPrescriptionIntentForFocusKey(focusKey)) {
@@ -982,6 +990,7 @@ data class ActiveSession(
     val locationModeId: Long,
     val startedAtUtc: String,
     val focusKey: String? = null,
+    val intensityCategory: ExerciseIntensityCategory? = null,
     val subtitle: String = "",
     val estimatedMinutes: Int? = null,
     val sessionFormat: String? = null,
@@ -990,6 +999,25 @@ data class ActiveSession(
     val pausedAtUtc: String? = null,
     val accumulatedPausedSeconds: Int = 0,
 )
+
+fun ActiveSession.resolvedIntensityCategory(): ExerciseIntensityCategory {
+    intensityCategory?.let { return it }
+    val focusCategory = exerciseIntensityCategoryForFocusKey(focusKey)
+    if (focusCategory != ExerciseIntensityCategory.STANDARD) return focusCategory
+    val exerciseCategories = exercises.map { it.intensityCategory }.distinct()
+    if (exerciseCategories.size == 1 && exerciseCategories.first() != ExerciseIntensityCategory.STANDARD) {
+        return exerciseCategories.first()
+    }
+    return ExerciseIntensityCategory.STANDARD
+}
+
+fun ActiveSession.withIntensityCategory(category: ExerciseIntensityCategory): ActiveSession =
+    copy(
+        intensityCategory = category,
+        exercises = exercises.map { exercise ->
+            exercise.copy(intensityCategory = category)
+        },
+    )
 
 fun ActiveSession.elapsedDurationSeconds(at: Instant = Instant.now()): Int {
     val startedAt = runCatching { Instant.parse(startedAtUtc) }.getOrNull() ?: return 0
