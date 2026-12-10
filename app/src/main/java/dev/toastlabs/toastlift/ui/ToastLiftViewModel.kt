@@ -29,7 +29,17 @@ import dev.toastlabs.toastlift.data.CompletionReceiptLearningSnapshot
 import dev.toastlabs.toastlift.data.CompletionReceiptMeaningKind
 import dev.toastlabs.toastlift.data.CompletionReceiptMeaningRowSnapshot
 import dev.toastlabs.toastlift.data.CompletionReceiptMeaningSnapshot
+import dev.toastlabs.toastlift.data.ActiveExerciseTargetRationale
+import dev.toastlabs.toastlift.data.CompletionReceiptOverloadLedgerSnapshot
 import dev.toastlabs.toastlift.data.CompletionReceiptSnapshot
+import dev.toastlabs.toastlift.data.ExerciseMicroSparkline
+import dev.toastlabs.toastlift.data.ExerciseTrendPresentation
+import dev.toastlabs.toastlift.data.StrengthHorizonSummary
+import dev.toastlabs.toastlift.data.buildActiveExerciseTargetRationale
+import dev.toastlabs.toastlift.data.buildCompletionReceiptOverloadLedger
+import dev.toastlabs.toastlift.data.buildExerciseMicroSparklines
+import dev.toastlabs.toastlift.data.buildExerciseTrendPresentation
+import dev.toastlabs.toastlift.data.buildStrengthHorizonSummary
 import dev.toastlabs.toastlift.data.CompletionReceiptSplitProgressSnapshot
 import dev.toastlabs.toastlift.data.CompletionReceiptStatSnapshot
 import dev.toastlabs.toastlift.data.CompletionReceiptStatsRailSnapshot
@@ -391,6 +401,7 @@ internal data class AppUiState(
     val selectedExerciseDetail: ExerciseDetail? = null,
     val generatingExerciseDescriptionId: Long? = null,
     val selectedExerciseHistory: ExerciseHistoryDetail? = null,
+    val selectedExerciseTrend: ExerciseTrendPresentation? = null,
     val exerciseHistoryViewMode: ExerciseHistoryViewMode = ExerciseHistoryViewMode.BirdsEye,
     val exerciseHistoryBirdsEyeSortOrder: BirdsEyeSortOrder = BirdsEyeSortOrder.OldestFirst,
     val selectedExerciseVideos: ExerciseVideoLinks? = null,
@@ -411,6 +422,8 @@ internal data class AppUiState(
     val historyTopExercise: String? = null,
     val historyTopEquipment: String? = null,
     val historyStrengthScore: StrengthScoreSummary? = null,
+    val historyStrengthHorizon: StrengthHorizonSummary? = null,
+    val exerciseSparklinesById: Map<Long, ExerciseMicroSparkline> = emptyMap(),
     val historicalMuscleInsights: List<WorkoutMuscleInsight> = emptyList(),
     val historicalMovementInsights: List<WorkoutMovementInsight> = emptyList(),
     val projectedMuscleInsights: List<ProjectedMuscleInsight> = emptyList(),
@@ -426,6 +439,7 @@ internal data class AppUiState(
     val activeSessionExerciseDetailsById: Map<Long, ExerciseDetail> = emptyMap(),
     val activeSessionExerciseIndex: Int? = null,
     val activeExercisePerformanceStatsById: Map<Long, ExercisePerformanceStats> = emptyMap(),
+    val activeExerciseTargetRationaleById: Map<Long, ActiveExerciseTargetRationale> = emptyMap(),
     val restTimer: RestTimerUiState? = null,
     val activeSessionAddExerciseVisible: Boolean = false,
     val activeSessionAddExerciseMode: ActiveSessionAddExerciseMode = ActiveSessionAddExerciseMode.Choice,
@@ -2355,10 +2369,20 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
             val historyTopExercise = container.workoutRepository.loadTopPerformedExercise()
             val historyTopEquipment = container.workoutRepository.loadTopPerformedEquipment()
             val abandonedWorkout = container.workoutRepository.loadAbandonedWorkoutSummary()
+            val nowInstant = Instant.now()
             val historicalAnalytics = buildHistoricalAnalytics(
                 history = recommendationHistory,
                 profile = profile,
-                nowUtc = Instant.now(),
+                nowUtc = nowInstant,
+            )
+            val unitsLabel = profile?.units ?: "imperial"
+            val historyStrengthHorizon = buildStrengthHorizonSummary(
+                historySets = recommendationHistory,
+                units = unitsLabel,
+                nowUtc = nowInstant,
+            )
+            val exerciseSparklinesById = buildExerciseMicroSparklines(
+                historySets = recommendationHistory,
             )
             val projectedAnalytics = projectedAnalyticsFor(uiState.generatedWorkout)
             val weeklyMuscleTargets = profile?.let { activeProfile ->
@@ -2450,6 +2474,20 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
                     }
                 }
                 ?: uiState.activeExercisePerformanceStatsById
+            val activeExerciseTargetRationaleById = effectiveActiveSession
+                ?.exercises
+                ?.mapIndexed { idx, exercise ->
+                    exercise.exerciseId to buildActiveExerciseTargetRationale(
+                        exercise = exercise,
+                        exerciseIndex = idx,
+                        allSessionExercises = effectiveActiveSession.exercises,
+                        historySets = recommendationHistory,
+                        units = unitsLabel,
+                        goal = profile?.goal,
+                    )
+                }
+                ?.toMap()
+                ?: emptyMap()
             val todayCompletionFeedbackVariant = if (profile != null) {
                 container.experimentRepository.loadTodayCompletionFeedbackVariant()
             } else {
@@ -2480,6 +2518,8 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
                 historyTopExercise = historyTopExercise,
                 historyTopEquipment = historyTopEquipment,
                 historyStrengthScore = historyStrengthScore,
+                historyStrengthHorizon = historyStrengthHorizon,
+                exerciseSparklinesById = exerciseSparklinesById,
                 historicalMuscleInsights = historicalAnalytics.muscles,
                 historicalMovementInsights = historicalAnalytics.movements,
                 projectedMuscleInsights = projectedAnalytics.muscles,
@@ -2499,6 +2539,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
                 activeSessionExerciseDetailsById = activeSessionExerciseDetailsById,
                 activeSessionExerciseIndex = effectiveActiveSessionExerciseIndex,
                 activeExercisePerformanceStatsById = activeExercisePerformanceStatsById,
+                activeExerciseTargetRationaleById = activeExerciseTargetRationaleById,
                 selectedHistoryDetail = if (selectedHistoryDetail != null) {
                     container.workoutRepository.loadHistoryDetail(selectedHistoryDetail.id)
                 } else {
@@ -2510,6 +2551,16 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
                         fallbackName = it.exerciseName,
                         prOnly = it.isPrOnlyFilterEnabled,
                         intensityFilter = it.intensityFilter,
+                    )
+                },
+                selectedExerciseTrend = uiState.selectedExerciseHistory?.let {
+                    buildExerciseTrendPresentation(
+                        exerciseId = it.exerciseId,
+                        exerciseName = it.exerciseName,
+                        historySets = recommendationHistory,
+                        intensityFilter = it.intensityFilter,
+                        units = unitsLabel,
+                        nowUtc = nowInstant,
                     )
                 },
                 programSetupDraft = programSetupDraft,
@@ -3530,6 +3581,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
             exerciseId = exerciseId,
             activeSession = uiState.activeSession,
         )
+        val units = uiState.profile?.units ?: "imperial"
         viewModelScope.launch(Dispatchers.IO) {
             val detail = container.workoutRepository.loadExerciseHistory(
                 exerciseId = exerciseId,
@@ -3537,7 +3589,20 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
                 prOnly = false,
                 intensityFilter = initialIntensityFilter,
             )
-            uiState = uiState.copy(selectedExerciseHistory = detail)
+            val allSets = container.generatorRepository.loadHistoricalSetsForRecommendations()
+            val exerciseDetail = container.catalogRepository.getExerciseDetail(exerciseId)
+            val trend = buildExerciseTrendPresentation(
+                exerciseId = exerciseId,
+                exerciseName = exerciseName,
+                historySets = allSets,
+                intensityFilter = initialIntensityFilter,
+                equipment = exerciseDetail?.summary?.equipment,
+                units = units,
+            )
+            uiState = uiState.copy(
+                selectedExerciseHistory = detail,
+                selectedExerciseTrend = trend,
+            )
         }
     }
 
@@ -3558,6 +3623,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
     fun setExerciseHistoryIntensityFilter(intensityFilter: ExerciseIntensityFilter) {
         val currentDetail = uiState.selectedExerciseHistory ?: return
         if (currentDetail.intensityFilter == intensityFilter) return
+        val units = uiState.profile?.units ?: "imperial"
         viewModelScope.launch(Dispatchers.IO) {
             val detail = container.workoutRepository.loadExerciseHistory(
                 exerciseId = currentDetail.exerciseId,
@@ -3565,7 +3631,20 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
                 prOnly = currentDetail.isPrOnlyFilterEnabled,
                 intensityFilter = intensityFilter,
             )
-            uiState = uiState.copy(selectedExerciseHistory = detail)
+            val allSets = container.generatorRepository.loadHistoricalSetsForRecommendations()
+            val exerciseDetail = container.catalogRepository.getExerciseDetail(currentDetail.exerciseId)
+            val trend = buildExerciseTrendPresentation(
+                exerciseId = currentDetail.exerciseId,
+                exerciseName = currentDetail.exerciseName,
+                historySets = allSets,
+                intensityFilter = intensityFilter,
+                equipment = exerciseDetail?.summary?.equipment,
+                units = units,
+            )
+            uiState = uiState.copy(
+                selectedExerciseHistory = detail,
+                selectedExerciseTrend = trend,
+            )
         }
     }
 
@@ -3583,7 +3662,10 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun closeExerciseHistory() {
-        uiState = uiState.copy(selectedExerciseHistory = null)
+        uiState = uiState.copy(
+            selectedExerciseHistory = null,
+            selectedExerciseTrend = null,
+        )
     }
 
     fun openExerciseVideos(exerciseId: Long, exerciseName: String) {
@@ -3987,7 +4069,20 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
             if (latestSession.startedAtUtc != sessionStartedAtUtc) return@launch
             if (latestSession.resolvedIntensityCategory() != category) return@launch
 
-            uiState = uiState.copy(activeSession = represcribed)
+            val refreshedRationales = represcribed.exercises.mapIndexed { idx, exercise ->
+                exercise.exerciseId to buildActiveExerciseTargetRationale(
+                    exercise = exercise,
+                    exerciseIndex = idx,
+                    allSessionExercises = represcribed.exercises,
+                    historySets = history,
+                    units = profile?.units ?: "imperial",
+                    goal = profile?.goal,
+                )
+            }.toMap()
+            uiState = uiState.copy(
+                activeSession = represcribed,
+                activeExerciseTargetRationaleById = refreshedRationales,
+            )
             persistActiveSessionState(
                 session = represcribed,
                 selectedExerciseIndex = uiState.activeSessionExerciseIndex,
@@ -4597,8 +4692,31 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
     fun openSessionExercise(exerciseIndex: Int) {
         uiState = uiState.copy(activeSessionExerciseIndex = exerciseIndex)
         persistActiveSessionState(selectedExerciseIndex = exerciseIndex)
-        uiState.activeSession?.exercises?.getOrNull(exerciseIndex)?.let { exercise ->
-            loadActiveExercisePerformanceStats(exercise.exerciseId)
+        uiState.activeSession?.let { session ->
+            session.exercises.getOrNull(exerciseIndex)?.let { exercise ->
+                loadActiveExercisePerformanceStats(exercise.exerciseId)
+                loadActiveExerciseTargetRationale(session, exerciseIndex)
+            }
+        }
+    }
+
+    private fun loadActiveExerciseTargetRationale(session: ActiveSession, exerciseIndex: Int) {
+        val exercise = session.exercises.getOrNull(exerciseIndex) ?: return
+        val units = uiState.profile?.units ?: "imperial"
+        val goal = uiState.profile?.goal
+        viewModelScope.launch(Dispatchers.IO) {
+            val historySets = container.generatorRepository.loadHistoricalSetsForRecommendations()
+            val rationale = buildActiveExerciseTargetRationale(
+                exercise = exercise,
+                exerciseIndex = exerciseIndex,
+                allSessionExercises = session.exercises,
+                historySets = historySets,
+                units = units,
+                goal = goal,
+            )
+            uiState = uiState.copy(
+                activeExerciseTargetRationaleById = uiState.activeExerciseTargetRationaleById + (exercise.exerciseId to rationale),
+            )
         }
     }
 
@@ -5491,6 +5609,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
             } else {
                 null
             }
+            val priorHistorySetsForLedger = container.generatorRepository.loadHistoricalSetsForRecommendations()
             val receiptVariant = container.experimentRepository.loadCompletionReceiptVariant()
             val workoutId = container.workoutRepository.saveCompletedWorkout(
                 session = session,
@@ -5601,6 +5720,11 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
                     programExerciseIds = programExerciseIds,
                     skippedExercisePrompt = skippedExercisePrompt,
                     receiptVariant = receiptVariant,
+                    overloadLedger = buildCompletionReceiptOverloadLedger(
+                        session = session,
+                        priorHistorySets = priorHistorySetsForLedger,
+                        units = profile?.units ?: "imperial",
+                    ),
                 )
             } else {
                 null
@@ -5612,6 +5736,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
             uiState = uiState.copy(
                 activeSession = null,
                 activeSessionExerciseDetailsById = emptyMap(),
+                activeExerciseTargetRationaleById = emptyMap(),
                 activeSessionExerciseIndex = null,
                 activeSessionAddExerciseVisible = false,
                 skippedExerciseFeedbackPrompt = null,
@@ -5768,6 +5893,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
         programExerciseIds: Set<Long>,
         skippedExercisePrompt: SkippedExerciseFeedbackPrompt?,
         receiptVariant: CompletionReceiptExperienceVariant,
+        overloadLedger: CompletionReceiptOverloadLedgerSnapshot? = null,
     ): CompletionReceiptSnapshot {
         val completedSets = computeCompletedSetCount(session)
         val plannedSets = plannedSession?.plannedSets ?: computePlannedSetCount(session)
@@ -5864,6 +5990,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
                 nextPlannedSession = afterNextPlannedSession,
             ),
             learning = learning,
+            overloadLedger = overloadLedger,
         )
     }
 

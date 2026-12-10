@@ -585,6 +585,7 @@ data class CompletionReceiptSnapshot(
     val meaning: CompletionReceiptMeaningSnapshot,
     val bridge: CompletionReceiptBridgeSnapshot? = null,
     val learning: CompletionReceiptLearningSnapshot? = null,
+    val overloadLedger: CompletionReceiptOverloadLedgerSnapshot? = null,
 )
 
 data class CompletionReceiptExperimentSnapshot(

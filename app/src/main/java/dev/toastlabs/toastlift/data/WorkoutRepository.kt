@@ -2167,6 +2167,7 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
             .put("meaning", snapshot.meaning.toJson())
             .putNullable("bridge", snapshot.bridge?.toJson())
             .putNullable("learning", snapshot.learning?.toJson())
+            .putNullable("overloadLedger", snapshot.overloadLedger?.toJson())
         return root.toString()
     }
 
@@ -2191,8 +2192,56 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                 meaning = root.getJSONObject("meaning").toCompletionReceiptMeaningSnapshot(),
                 bridge = root.optJSONObject("bridge")?.toCompletionReceiptBridgeSnapshot(),
                 learning = root.optJSONObject("learning")?.toCompletionReceiptLearningSnapshot(),
+                overloadLedger = root.optJSONObject("overloadLedger")?.toCompletionReceiptOverloadLedgerSnapshot(),
             )
         }.getOrNull()
+    }
+
+    private fun CompletionReceiptOverloadLedgerSnapshot.toJson(): JSONObject {
+        val rowsArray = JSONArray()
+        rows.forEach { row ->
+            rowsArray.put(
+                JSONObject()
+                    .put("exerciseId", row.exerciseId)
+                    .put("exerciseName", row.exerciseName)
+                    .put("intensityCategory", row.intensityCategory.storageKey)
+                    .put("axis", row.axis.name)
+                    .put("badgeLabel", row.badgeLabel)
+                    .put("deltaLabel", row.deltaLabel)
+                    .put("detailLabel", row.detailLabel),
+            )
+        }
+        return JSONObject()
+            .put("headline", headline)
+            .put("rows", rowsArray)
+    }
+
+    private fun JSONObject.toCompletionReceiptOverloadLedgerSnapshot(): CompletionReceiptOverloadLedgerSnapshot? {
+        val headline = optString("headline").takeIf { it.isNotBlank() } ?: return null
+        val rowsArray = optJSONArray("rows") ?: JSONArray()
+        val parsedRows = buildList {
+            for (i in 0 until rowsArray.length()) {
+                val obj = rowsArray.optJSONObject(i) ?: continue
+                val axis = runCatching { OverloadLedgerAxis.valueOf(obj.optString("axis")) }
+                    .getOrDefault(OverloadLedgerAxis.HELD_CONTEXT)
+                add(
+                    CompletionReceiptOverloadRowSnapshot(
+                        exerciseId = obj.optLong("exerciseId"),
+                        exerciseName = obj.optString("exerciseName"),
+                        intensityCategory = parseExerciseIntensityCategory(obj.optString("intensityCategory")),
+                        axis = axis,
+                        badgeLabel = obj.optString("badgeLabel"),
+                        deltaLabel = obj.optString("deltaLabel"),
+                        detailLabel = obj.optString("detailLabel"),
+                    ),
+                )
+            }
+        }
+        if (parsedRows.isEmpty()) return null
+        return CompletionReceiptOverloadLedgerSnapshot(
+            headline = headline,
+            rows = parsedRows,
+        )
     }
 
     private fun CompletionReceiptExperimentSnapshot.toJson(): JSONObject {

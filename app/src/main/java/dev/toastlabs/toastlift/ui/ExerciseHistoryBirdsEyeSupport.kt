@@ -56,6 +56,7 @@ import dev.toastlabs.toastlift.data.ExerciseHistoryDetail
 import dev.toastlabs.toastlift.data.ExerciseHistoryEntry
 import dev.toastlabs.toastlift.data.ExerciseHistorySet
 import dev.toastlabs.toastlift.data.ExerciseIntensityCategory
+import dev.toastlabs.toastlift.data.ExerciseMicroSparkline
 import dev.toastlabs.toastlift.data.ExerciseIntensityFilter
 import dev.toastlabs.toastlift.data.ExerciseSummary
 import dev.toastlabs.toastlift.data.SessionExercise
@@ -634,6 +635,7 @@ internal fun ExerciseHistoryBirdsEyeTable(
     onToggleSortOrder: () -> Unit,
     liveExercise: SessionExercise? = null,
     showRowIntensityLabels: Boolean = false,
+    sparkline: ExerciseMicroSparkline? = null,
     modifier: Modifier = Modifier,
 ) {
     val rows = remember(entries, sortOrder) {
@@ -674,6 +676,7 @@ internal fun ExerciseHistoryBirdsEyeTable(
             BirdsEyeSummaryCard(
                 summary = summary,
                 positiveColor = statusColors.surge,
+                sparkline = sparkline,
             )
         }
 
@@ -1171,6 +1174,7 @@ private fun BirdsEyePageIndicatorDots(
 private fun BirdsEyeSummaryCard(
     summary: ExerciseHistoryBirdsEyeSummary,
     positiveColor: Color,
+    sparkline: ExerciseMicroSparkline? = null,
 ) {
     val uiColors = LocalUiColors.current
     Surface(
@@ -1184,12 +1188,25 @@ private fun BirdsEyeSummaryCard(
                 .fillMaxWidth()
                 .padding(16.dp),
         ) {
-            Text(
-                text = "Last workout · ${summary.lastWorkoutDateLabel}",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Last workout · ${summary.lastWorkoutDateLabel}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
+                    modifier = Modifier.weight(1f),
+                )
+                sparkline?.let {
+                    ExerciseMicroSparklineCanvas(
+                        sparkline = it,
+                        showPercentLabel = true,
+                    )
+                }
+            }
             Spacer(modifier = Modifier.height(10.dp))
             Text(
                 text = summary.topSetLabel,

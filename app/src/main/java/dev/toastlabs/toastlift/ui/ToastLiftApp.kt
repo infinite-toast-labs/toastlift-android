@@ -244,7 +244,11 @@ import dev.toastlabs.toastlift.data.DailyCoachMessage
 import dev.toastlabs.toastlift.data.EarnedBountyCard
 import dev.toastlabs.toastlift.data.formatBountySeconds
 import dev.toastlabs.toastlift.data.ExerciseDetail
+import dev.toastlabs.toastlift.data.ActiveExerciseTargetRationale
 import dev.toastlabs.toastlift.data.ExerciseHistoryDetail
+import dev.toastlabs.toastlift.data.ExerciseMicroSparkline
+import dev.toastlabs.toastlift.data.ExerciseTrendPresentation
+import dev.toastlabs.toastlift.data.StrengthHorizonSummary
 import dev.toastlabs.toastlift.data.ExerciseIntensityCategory
 import dev.toastlabs.toastlift.data.ExerciseIntensityFilter
 import dev.toastlabs.toastlift.data.resolvedIntensityCategory
@@ -905,7 +909,7 @@ internal fun programActionConfirmationContent(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ToastLiftModalBottomSheet(
+internal fun ToastLiftModalBottomSheet(
     onDismissRequest: () -> Unit,
     skipPartiallyExpanded: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
@@ -1644,12 +1648,14 @@ fun ToastLiftApp(
                                             topExercise = state.historyTopExercise,
                                             topEquipment = state.historyTopEquipment,
                                             strengthScore = state.historyStrengthScore,
+                                            strengthHorizon = state.historyStrengthHorizon,
                                             historicalMuscleInsights = state.historicalMuscleInsights,
                                             historicalMovementInsights = state.historicalMovementInsights,
                                             onOpenWorkout = viewModel::openHistoryWorkout,
                                             onShareWorkout = viewModel::prepareHistoryWorkoutShare,
                                             onDeleteWorkout = viewModel::deleteHistoryWorkout,
                                             onOpenLibraryMuscleTarget = viewModel::openLibraryForMuscleTarget,
+                                            onOpenExerciseHistory = viewModel::openExerciseHistory,
                                         )
                                     }
                                 }
@@ -1749,6 +1755,8 @@ fun ToastLiftApp(
                 }
                 ExerciseHistorySheet(
                     detail = detail,
+                    trend = state.selectedExerciseTrend?.takeIf { it.exerciseId == detail.exerciseId },
+                    sparkline = state.exerciseSparklinesById[detail.exerciseId],
                     liveExercise = liveSessionExercise,
                     viewMode = state.exerciseHistoryViewMode,
                     onSelectViewMode = viewModel::setExerciseHistoryViewMode,
@@ -3491,6 +3499,10 @@ private fun CompletionReceiptScreen(
                             supporting = "Workout logged",
                         )
                     }
+                }
+
+                snapshot.overloadLedger?.takeIf { it.rows.isNotEmpty() }?.let { ledger ->
+                    CompletionReceiptOverloadLedgerCard(ledger = ledger)
                 }
 
                 snapshot.comparison?.let { comparison ->
@@ -5399,6 +5411,7 @@ private fun LibraryScreen(
                         ) { match ->
                             ExerciseListCard(
                                 exercise = match.exercise,
+                                sparkline = state.exerciseSparklinesById[match.exercise.id],
                                 onDetails = { onShowDetail(match.exercise.id) },
                                 onAdd = { onAddToBuilder(match.exercise) },
                                 onExploreFamily = { onExploreFamily(match.exercise) },
@@ -5438,6 +5451,7 @@ private fun LibraryScreen(
                     val libraryVisibility = resolveLibraryFeatureVisibility(features)
                     ExerciseListCard(
                         exercise = exercise,
+                        sparkline = state.exerciseSparklinesById[exercise.id],
                         onDetails = { onShowDetail(exercise.id) },
                         onAdd = { onAddToBuilder(exercise) },
                         onExploreFamily = { onExploreFamily(exercise) },
@@ -6521,12 +6535,14 @@ private fun HistoryScreen(
     topExercise: String?,
     topEquipment: String?,
     strengthScore: StrengthScoreSummary?,
+    strengthHorizon: StrengthHorizonSummary?,
     historicalMuscleInsights: List<WorkoutMuscleInsight>,
     historicalMovementInsights: List<WorkoutMovementInsight>,
     onOpenWorkout: (Long) -> Unit,
     onShareWorkout: (Long, HistoryShareFormat) -> Unit,
     onDeleteWorkout: (Long) -> Unit,
     onOpenLibraryMuscleTarget: (String) -> Unit,
+    onOpenExerciseHistory: (Long, String) -> Unit,
 ) {
     val historyVisibility = remember(features, profile?.devInSessionBountiesEnabled) {
         resolveHistoryFeatureVisibility(
@@ -6690,6 +6706,7 @@ private fun HistoryScreen(
         item {
             HistoryOverviewHeader(
                 data = dashboard,
+                strengthHorizon = strengthHorizon,
                 showWorkouts = historyVisibility.workouts,
                 showAdvancedStats = historyVisibility.advancedStats,
                 onOpenWorkouts = { navigationState.destination = "workouts" },
@@ -6697,6 +6714,7 @@ private fun HistoryScreen(
                 onOpenMilestones = { navigationState.destination = "milestones" },
                 onOpenStreak = { navigationState.destination = "streak" },
                 onOpenCalendar = { navigationState.destination = "calendar" },
+                onOpenExerciseHistory = onOpenExerciseHistory,
                 bountyCardCount = bountyCards.size,
                 onOpenBountyCards = if (bountyCardsEnabled) {
                     { navigationState.destination = "bounty-cards" }
@@ -7561,6 +7579,7 @@ private fun streakRewardSpec(currentStreakWeeks: Int): RewardVisualSpec = when {
 @Composable
 private fun HistoryOverviewHeader(
     data: HistoryDashboardData,
+    strengthHorizon: StrengthHorizonSummary?,
     showWorkouts: Boolean,
     showAdvancedStats: Boolean,
     onOpenWorkouts: () -> Unit,
@@ -7568,6 +7587,7 @@ private fun HistoryOverviewHeader(
     onOpenMilestones: () -> Unit,
     onOpenStreak: () -> Unit,
     onOpenCalendar: () -> Unit,
+    onOpenExerciseHistory: (Long, String) -> Unit,
     bountyCardCount: Int,
     onOpenBountyCards: (() -> Unit)?,
 ) {
@@ -7667,8 +7687,15 @@ private fun HistoryOverviewHeader(
             }
         }
         if (showAdvancedStats) {
-            data.strengthScore?.let { score ->
-                StrengthScoreCard(summary = score)
+            if (strengthHorizon != null) {
+                StrengthHorizonCard(
+                    summary = strengthHorizon,
+                    onOpenExerciseHistory = onOpenExerciseHistory,
+                )
+            } else {
+                data.strengthScore?.let { score ->
+                    StrengthScoreCard(summary = score)
+                }
             }
         }
         FeatureCard(
@@ -11401,6 +11428,7 @@ private fun ChoiceChipRow(values: List<String>, selected: String, onSelect: (Str
 @Composable
 private fun ExerciseListCard(
     exercise: ExerciseSummary,
+    sparkline: ExerciseMicroSparkline? = null,
     onDetails: () -> Unit,
     onAdd: () -> Unit,
     onExploreFamily: () -> Unit,
@@ -11444,7 +11472,13 @@ private fun ExerciseListCard(
                     }
                 }
                 Box {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        sparkline?.let {
+                            ExerciseMicroSparklineCanvas(sparkline = it)
+                        }
                         RecommendationBiasIndicator(exercise.recommendationBias)
                         IconButton(onClick = { expanded = true }) {
                             Text(
@@ -11483,7 +11517,7 @@ private fun ExerciseListCard(
 }
 
 @Composable
-private fun CompactSectionCard(
+internal fun CompactSectionCard(
     title: String,
     subtitle: String,
     modifier: Modifier = Modifier,
@@ -13682,6 +13716,7 @@ private fun ActiveSessionScreen(
             exercise = selectedExercise,
             exerciseDetail = exerciseDetailsById[selectedExercise.exerciseId],
             performanceStats = state.activeExercisePerformanceStatsById[selectedExercise.exerciseId],
+            targetRationale = state.activeExerciseTargetRationaleById[selectedExercise.exerciseId],
             muscleTargetSummary = muscleTargetSummary,
             weeklyMuscleTargets = activeSessionWeeklyMuscleTargets,
             activeBounty = state.activeBounty?.takeIf { it.exerciseId == selectedExercise.exerciseId },
@@ -17090,6 +17125,7 @@ private fun SessionExerciseDetailScreen(
     exercise: SessionExercise,
     exerciseDetail: ExerciseDetail?,
     performanceStats: ExercisePerformanceStats?,
+    targetRationale: ActiveExerciseTargetRationale?,
     muscleTargetSummary: ActiveWorkoutMuscleTargetCoverageSummary,
     weeklyMuscleTargets: WeeklyMuscleTargetSummary?,
     activeBounty: ActiveWorkoutBounty?,
@@ -17285,6 +17321,11 @@ private fun SessionExerciseDetailScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                if (targetRationale != null && !usesCustomWorkUnits) {
+                    item(key = "active-target-rationale") {
+                        ActiveExerciseTargetRationalePill(rationale = targetRationale)
+                    }
+                }
                 val restSniperBounty = activeBounty?.takeIf {
                     it.type == BountyType.REST_SNIPER && restTimer != null
                 }
@@ -19374,6 +19415,8 @@ internal fun exerciseHistoryEmptyState(detail: ExerciseHistoryDetail): ExerciseH
 @Composable
 private fun ExerciseHistorySheet(
     detail: ExerciseHistoryDetail,
+    trend: ExerciseTrendPresentation?,
+    sparkline: ExerciseMicroSparkline?,
     liveExercise: SessionExercise?,
     viewMode: ExerciseHistoryViewMode,
     onSelectViewMode: (ExerciseHistoryViewMode) -> Unit,
@@ -19429,6 +19472,9 @@ private fun ExerciseHistorySheet(
                 enabled = hasHistoryOrLive,
                 onSelect = onSelectIntensityFilter,
             )
+            if (trend != null && detail.totalEntries > 0) {
+                ExerciseTrendHeaderCard(presentation = trend)
+            }
             if (emptyState != null) {
                 SuggestionRow(
                     title = emptyState.title,
@@ -19444,6 +19490,7 @@ private fun ExerciseHistorySheet(
                         onToggleSortOrder = onToggleBirdsEyeSortOrder,
                         liveExercise = liveExercise,
                         showRowIntensityLabels = detail.intensityFilter == ExerciseIntensityFilter.ALL,
+                        sparkline = sparkline,
                     )
                 }
             } else {
@@ -20601,7 +20648,7 @@ private fun LeadingBadge(
 }
 
 @Composable
-private fun MiniTag(
+internal fun MiniTag(
     text: String,
     accent: Color = MaterialTheme.colorScheme.primary,
     modifier: Modifier = Modifier,
@@ -20680,7 +20727,7 @@ enum class FeatureCardVariant {
 }
 
 @Composable
-private fun FeatureCard(
+internal fun FeatureCard(
     modifier: Modifier = Modifier,
     containerColor: Color = MaterialTheme.colorScheme.surface,
     contentColor: Color = Color.Unspecified,
