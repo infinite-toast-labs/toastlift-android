@@ -47,6 +47,9 @@ help:
 	@echo "  make prepare-appreveal            - Clone/update the pinned local AppReveal composite build"
 	@echo "  make test-play-bundle-verifier    - Test signed/unsigned Play bundle verification"
 	@echo "  make test                         - Run unit tests"
+	@echo "  make simulate EXPORT=path [FOLLOWUP=path] - Private six-month PPL replay and backtest"
+	@echo "  make backtest RUN=name EXPORT=old FOLLOWUP=new - Score an existing forecast"
+	@echo "  make test-replay                  - Check replay metrics and temporal boundaries"
 	@echo "  make live-ai-smoke-test           - Run live Gemini/OpenCode custom exercise AI smoke tests and print outputs"
 	@echo "  make lint                         - Run Android lint for debug"
 	@echo "  make build-debug                  - Build debug APK"
@@ -508,3 +511,28 @@ sync-device-custom-exercises: check-device
 		serial="$$( $(ADB) devices | awk 'NR > 1 && $$2 == "device" && $$1 !~ /^emulator-/ { print $$1; exit }' )"; \
 	fi; \
 	python3 scripts/sync_custom_exercises_from_device.py --serial "$$serial"
+
+.PHONY: simulate backtest test-replay
+WEEKS ?= 27
+simulate backtest: export TOASTLIFT_REPLAY_DIR = $(CURDIR)/artifacts/replay/$(RUN)
+ifndef RUN
+RUN := $(shell date -u +%Y%m%dT%H%M%SZ)
+endif
+simulate backtest: export WEEKS := $(WEEKS)
+simulate backtest: export RUN := $(RUN)
+simulate:
+	@set -eu; umask 077; \
+	[[ "$$RUN" =~ ^[a-zA-Z0-9_-]+$$ && -f "$$EXPORT" ]] || { echo "Use make simulate EXPORT=path/to/backup.json [RUN=name]"; exit 1; }; \
+	export TOASTLIFT_REPLAY="$$TOASTLIFT_REPLAY_DIR"; \
+	[[ ! -e "$$TOASTLIFT_REPLAY" ]] || { echo "Use a new RUN name to preserve existing forecasts"; exit 1; }; \
+	python3 scripts/replay_input.py "$$EXPORT" "$$TOASTLIFT_REPLAY"; \
+	$(GRADLE) testDebugUnitTest --tests '*PplReplayTest' --rerun --no-watch-fs; \
+	python3 scripts/replay_report.py "$$TOASTLIFT_REPLAY"
+
+backtest:
+	@set -eu; umask 077; \
+	[[ "$$RUN" =~ ^[a-zA-Z0-9_-]+$$ && -f "$$EXPORT" && -f "$$FOLLOWUP" ]] || { echo "Use make backtest RUN=name EXPORT=old.json FOLLOWUP=new.json"; exit 1; }; \
+	python3 scripts/replay_report.py "$$TOASTLIFT_REPLAY_DIR"
+
+test-replay:
+	python3 -m unittest discover -s scripts -p 'test_replay*.py'
