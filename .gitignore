@@ -82,3 +82,5 @@ tmp
 
 # Private personal backups for offline research
 toastlift-personal-data-*.json
+
+/dist/

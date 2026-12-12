@@ -811,6 +811,7 @@ data class ExerciseHistoryEntry(
     val hasPersonalRecord: Boolean,
     val startedAtUtc: String = completedAtUtc,
     val intensityCategory: ExerciseIntensityCategory = ExerciseIntensityCategory.STANDARD,
+    val assisted: Boolean = false,
 ) {
     val workoutOccurredAtUtc: String
         get() = resolveWorkoutOccurrenceAtUtc(startedAtUtc, completedAtUtc)
@@ -839,6 +840,7 @@ data class ExercisePerformanceStats(
     val maxWeightReps: Int,
     val averageWeightLastFiveSessions: Double?,
     val previousSessionSetsBySetNumber: Map<Int, ExercisePreviousSetPerformance> = emptyMap(),
+    val assisted: Boolean = false,
 )
 
 data class ExerciseVideoLinks(

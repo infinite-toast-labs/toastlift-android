@@ -54,6 +54,12 @@ class ReplayTest(unittest.TestCase):
                                               strategy="ADD_SET", target=8, actual=[8, 8], load=50,
                                               source="GENERATED_PLAN", range="6-10")]))
         self.assertEqual(3, summarize(trace, 1, 4, 75)["counts"]["no_extra_set"])
+        for session, load in zip(trace, (5, 10, 0, 15, 5)):
+            session["exercises"][0].update(assisted=True, load=load, strategy="REDUCE_ASSISTANCE")
+        counts = summarize(trace, 1, 4, 75)["counts"]
+        self.assertEqual(3, counts["assistance_changes"])
+        self.assertEqual(2, counts["wrong_assistance"])
+        self.assertEqual(0, counts["loaded_repeat"])
         trace[1]["lane"] = "HEAVY"
         with self.assertRaises(ValueError):
             summarize(trace, 1, 4, 75)

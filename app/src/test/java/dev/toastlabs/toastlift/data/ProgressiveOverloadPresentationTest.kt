@@ -14,6 +14,35 @@ class ProgressiveOverloadPresentationTest {
 
     private val now = Instant.parse("2026-12-09T18:00:00Z")
 
+    @Test
+    fun counterweightWinsOnlyForLessAssistanceAndNeverCountsAsLiftedMass() {
+        val name = "Assisted Dip Machine"
+        val prior = listOf(makeSet(1, 7, exerciseName = name, equipment = "Machine", weight = 75.0))
+        fun ledger(weight: String): CompletionReceiptOverloadRowSnapshot {
+            val session = ActiveSession(title = "Push", origin = "generated", locationModeId = 2,
+                startedAtUtc = now.toString(), exercises = listOf(
+                    SessionExercise(exerciseId = 10, name = name, bodyRegion = "Upper Body", targetMuscleGroup = "Chest",
+                        equipment = "Machine", restSeconds = 90, intensityCategory = ExerciseIntensityCategory.HEAVY,
+                        sets = listOf(SessionSet(id = 1, setNumber = 1, targetReps = "6-8", reps = "8",
+                            weight = weight, completed = true)))
+                ))
+            return buildCompletionReceiptOverloadLedger(session, prior)!!.rows.single()
+        }
+        assertEquals(OverloadLedgerAxis.LOAD, ledger("70").axis)
+        assertEquals(OverloadLedgerAxis.HELD_CONTEXT, ledger("80").axis)
+        val trends = buildExerciseTrendPresentation(10, name, prior, ExerciseIntensityFilter.ALL, "Machine")
+        assertNull(trends.rungCaliper)
+        assertNull(trends.activePoints.single().rawTopE1Rm)
+        assertEquals(0.0, trends.activePoints.single().totalVolume, 0.0)
+        val history = listOf(75.0, 80.0, 70.0).mapIndexed { i, load ->
+            ExerciseHistoryRow(now.plusSeconds(i.toLong()).toString(), "Push", "6-8", 2, 8.0,
+                1, 8, load, true, assisted = true)
+        }
+        val entries = buildExerciseHistoryDetail(10, name, history, false).entries
+        assertTrue(entries.first().workingSets.single().isWeightPr)
+        assertFalse(entries[1].workingSets.single().isWeightPr)
+    }
+
     private fun makeSet(
         workoutId: Long,
         daysAgo: Long,

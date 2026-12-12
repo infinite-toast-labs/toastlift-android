@@ -20,6 +20,7 @@ internal data class ExerciseHistoryRow(
     val isCompleted: Boolean,
     val startedAtUtc: String = completedAtUtc,
     val intensityCategory: ExerciseIntensityCategory = ExerciseIntensityCategory.STANDARD,
+    val assisted: Boolean = false,
 ) {
     val workoutOccurredAtUtc: String
         get() = resolveWorkoutOccurrenceAtUtc(startedAtUtc, completedAtUtc)
@@ -59,6 +60,7 @@ internal fun buildExerciseHistoryDetail(
         )
     }
 
+    val assisted = loggedRows.first().assisted
     var maxReps = Double.NEGATIVE_INFINITY
     var maxWeight = Double.NEGATIVE_INFINITY
     var maxVolume = Double.NEGATIVE_INFINITY
@@ -71,12 +73,13 @@ internal fun buildExerciseHistoryDetail(
                 .map { row ->
                     val reps = row.reps
                     val weight = row.weight
-                    val volume = if (reps != null && weight != null) reps * weight else null
+                    val volume = if (!assisted && reps != null && weight != null) reps * weight else null
                     val repPr = reps != null && reps.toDouble() > maxReps
-                    val weightPr = weight != null && weight > maxWeight
+                    val weightScore = weight?.let { if (assisted) -it else it }
+                    val weightPr = weightScore != null && weightScore > maxWeight
                     val volumePr = volume != null && volume > maxVolume
                     if (reps != null && reps.toDouble() > maxReps) maxReps = reps.toDouble()
-                    if (weight != null && weight > maxWeight) maxWeight = weight
+                    if (weightScore != null) maxWeight = maxOf(maxWeight, weightScore)
                     if (volume != null && volume > maxVolume) maxVolume = volume
                     ExerciseHistorySet(
                         setNumber = row.setNumber,
@@ -88,7 +91,7 @@ internal fun buildExerciseHistoryDetail(
                     )
                 }
             val displayWorkingSets = workingSets.asReversed()
-            val estimatedOneRepMax = workingSets.mapNotNull { set ->
+            val estimatedOneRepMax = if (assisted) null else workingSets.mapNotNull { set ->
                 val reps = set.reps ?: return@mapNotNull null
                 val weight = set.weight ?: return@mapNotNull null
                 weight * (1.0 + reps / 30.0)
@@ -99,12 +102,14 @@ internal fun buildExerciseHistoryDetail(
                 workoutTitle = header.third,
                 targetReps = sets.firstOrNull()?.targetReps.orEmpty(),
                 estimatedOneRepMax = estimatedOneRepMax,
-                totalVolume = workingSets.sumOf { (it.reps ?: 0) * (it.weight ?: 0.0) },
-                bestWeight = workingSets.maxOfOrNull { it.weight ?: 0.0 } ?: 0.0,
+                totalVolume = if (assisted) 0.0 else workingSets.sumOf { (it.reps ?: 0) * (it.weight ?: 0.0) },
+                bestWeight = if (assisted) workingSets.mapNotNull { it.weight }.minOrNull() ?: 0.0
+                else workingSets.maxOfOrNull { it.weight ?: 0.0 } ?: 0.0,
                 lastSetRepsInReserve = sets.firstOrNull()?.lastSetRepsInReserve,
                 lastSetRpe = sets.firstOrNull()?.lastSetRpe,
                 workingSets = displayWorkingSets,
                 hasPersonalRecord = hasPersonalRecord,
+                assisted = assisted,
                 startedAtUtc = header.first,
                 intensityCategory = sets.firstOrNull()?.intensityCategory ?: ExerciseIntensityCategory.STANDARD,
             )
@@ -132,12 +137,12 @@ internal fun buildExercisePerformanceStats(
     recentSessionLimit: Int = 5,
 ): ExercisePerformanceStats? {
     val weightedRows = rows.filter { row ->
-        row.hasLoggedRepSignal() && (row.weight ?: 0.0) > 0.0
+        row.hasLoggedRepSignal() && ((row.weight ?: 0.0) > 0.0 || (row.assisted && row.weight == 0.0))
     }
     if (weightedRows.isEmpty()) return null
 
     val maxRow = weightedRows.maxWith(
-        compareBy<ExerciseHistoryRow> { it.weight ?: 0.0 }
+        compareBy<ExerciseHistoryRow> { (it.weight ?: 0.0) * if (it.assisted) -1 else 1 }
             .thenBy { it.reps ?: 0 }
             .thenBy { it.workoutOccurredAtUtc },
     )
@@ -162,7 +167,7 @@ internal fun buildExercisePerformanceStats(
                 .groupBy(ExerciseHistoryRow::setNumber)
                 .mapValues { (setNumber, setRows) ->
                     val bestRow = setRows.maxWith(
-                        compareBy<ExerciseHistoryRow> { it.weight ?: 0.0 }
+                        compareBy<ExerciseHistoryRow> { (it.weight ?: 0.0) * if (it.assisted) -1 else 1 }
                             .thenBy { it.reps ?: 0 },
                     )
                     ExercisePreviousSetPerformance(
@@ -176,6 +181,7 @@ internal fun buildExercisePerformanceStats(
         ?: emptyMap()
     return ExercisePerformanceStats(
         maxWeight = maxRow.weight ?: 0.0,
+        assisted = maxRow.assisted,
         maxWeightReps = maxRow.reps ?: 0,
         averageWeightLastFiveSessions = recentWeights.takeIf { it.isNotEmpty() }?.average(),
         previousSessionSetsBySetNumber = previousSessionSets,
@@ -1254,7 +1260,7 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                 pw.actual_duration_seconds,
                 COALESCE(SUM(
                     CASE
-                        WHEN ${loggedRepSignalClause()} THEN ps.actual_reps * COALESCE(ps.weight_value, 0)
+                        WHEN ${loggedRepSignalClause()} AND NOT ($counterweightSql) THEN ps.actual_reps * COALESCE(ps.weight_value, 0)
                         ELSE 0
                     END
                 ), 0),
@@ -1323,7 +1329,7 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                 pw.actual_duration_seconds,
                 COALESCE(SUM(
                     CASE
-                        WHEN ${loggedRepSignalClause()} THEN ps.actual_reps * COALESCE(ps.weight_value, 0)
+                        WHEN ${loggedRepSignalClause()} AND NOT ($counterweightSql) THEN ps.actual_reps * COALESCE(ps.weight_value, 0)
                         ELSE 0
                     END
                 ), 0),
@@ -1598,7 +1604,7 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                 pw.actual_duration_seconds,
                 COALESCE(SUM(
                     CASE
-                        WHEN ${loggedRepSignalClause()} THEN ps.actual_reps * COALESCE(ps.weight_value, 0)
+                        WHEN ${loggedRepSignalClause()} AND NOT ($counterweightSql) THEN ps.actual_reps * COALESCE(ps.weight_value, 0)
                         ELSE 0
                     END
                 ), 0),
@@ -1650,11 +1656,13 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                 COALESCE(SUM(CASE WHEN ${loggedRepSignalClause()} THEN 1 ELSE 0 END), 0),
                 COALESCE(SUM(
                     CASE
-                        WHEN ${loggedRepSignalClause()} THEN ps.actual_reps * COALESCE(ps.weight_value, 0)
+                        WHEN ${loggedRepSignalClause()} AND NOT ($counterweightSql) THEN ps.actual_reps * COALESCE(ps.weight_value, 0)
                         ELSE 0
                     END
                 ), 0),
-                COALESCE(MAX(CASE WHEN ${loggedRepSignalClause()} THEN ps.weight_value END), 0),
+                COALESCE(CASE WHEN $counterweightSql
+                    THEN MIN(CASE WHEN ${loggedRepSignalClause()} THEN ps.weight_value END)
+                    ELSE MAX(CASE WHEN ${loggedRepSignalClause()} THEN ps.weight_value END) END, 0),
                 COALESCE(MAX(CASE WHEN ${loggedRepSignalClause()} THEN ps.actual_reps END), 0),
                 pe.last_set_reps_in_reserve,
                 pe.last_set_rpe
@@ -1795,7 +1803,7 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                 pw.actual_duration_seconds,
                 COALESCE(SUM(
                     CASE
-                        WHEN ${loggedRepSignalClause()} THEN ps.actual_reps * COALESCE(ps.weight_value, 0)
+                        WHEN ${loggedRepSignalClause()} AND NOT ($counterweightSql) THEN ps.actual_reps * COALESCE(ps.weight_value, 0)
                         ELSE 0
                     END
                 ), 0),
@@ -1844,11 +1852,13 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                 COALESCE(SUM(CASE WHEN ${loggedRepSignalClause()} THEN 1 ELSE 0 END), 0),
                 COALESCE(SUM(
                     CASE
-                        WHEN ${loggedRepSignalClause()} THEN ps.actual_reps * COALESCE(ps.weight_value, 0)
+                        WHEN ${loggedRepSignalClause()} AND NOT ($counterweightSql) THEN ps.actual_reps * COALESCE(ps.weight_value, 0)
                         ELSE 0
                     END
                 ), 0),
-                COALESCE(MAX(CASE WHEN ${loggedRepSignalClause()} THEN ps.weight_value END), 0),
+                COALESCE(CASE WHEN $counterweightSql
+                    THEN MIN(CASE WHEN ${loggedRepSignalClause()} THEN ps.weight_value END)
+                    ELSE MAX(CASE WHEN ${loggedRepSignalClause()} THEN ps.weight_value END) END, 0),
                 COALESCE(MAX(CASE WHEN ${loggedRepSignalClause()} THEN ps.actual_reps END), 0),
                 pe.last_set_reps_in_reserve,
                 pe.last_set_rpe
@@ -2609,7 +2619,7 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                 pw.started_at_utc,
                 pe.exercise_id,
                 ps.actual_reps,
-                ps.weight_value,
+                CASE WHEN $counterweightSql THEN NULL ELSE ps.weight_value END,
                 ps.is_completed,
                 pw.completed_at_utc
             FROM performed_workouts pw
@@ -2676,7 +2686,8 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                 ps.actual_reps,
                 ps.weight_value,
                 ps.is_completed,
-                COALESCE(pe.intensity_category, 'STANDARD')
+                COALESCE(pe.intensity_category, 'STANDARD'),
+                CASE WHEN $counterweightSql THEN 1 ELSE 0 END
             FROM performed_workouts pw
             INNER JOIN performed_exercises pe ON pe.performed_workout_id = pw.performed_workout_id
             INNER JOIN performed_sets ps ON ps.performed_exercise_id = pe.performed_exercise_id
@@ -2700,6 +2711,7 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                             reps = if (cursor.isNull(7)) null else cursor.getInt(7),
                             weight = if (cursor.isNull(8)) null else cursor.getDouble(8),
                             isCompleted = cursor.getInt(9) == 1,
+                            assisted = cursor.getInt(11) == 1,
                             intensityCategory = parseExerciseIntensityCategory(cursor.getStringOrNull(10)),
                         ),
                     )

@@ -253,7 +253,7 @@ internal fun convertLoadAcrossRepTargets(
 }
 
 internal fun filterWorkingHistoricalSets(sets: List<HistoricalExerciseSet>): List<HistoricalExerciseSet> {
-    if (sets.size <= 1) return sets
+    if (sets.size <= 1 || sets.first().isAssisted) return sets
     val peakWeight = sets.mapNotNull { it.weight?.takeIf { w -> w > 0.0 } }.maxOrNull() ?: return sets
     val working = sets.filter { set ->
         val w = set.weight
@@ -1282,24 +1282,31 @@ class WorkoutGenerationFacade(
         } else {
             evaluation.performance.latestWorkingWeight ?: evaluation.performance.recentBestWeight
         }
-        val (repRange, usedExtendedRepBand) = computeEffectiveRepRangeForStepEconomics(
+        val (band, usedExtendedRepBand) = computeEffectiveRepRangeForStepEconomics(
             baseRange = baseRepRange,
-            anchorWeight = anchorWeightForStepEconomics,
+            anchorWeight = anchorWeightForStepEconomics.takeUnless { isCounterweight(evaluation.exercise.name, evaluation.exercise.equipment) },
             increment = loadIncrement,
             intent = request.intensityIntent,
         )
         val plannedPreFatigueTaxHigh = evaluation.performance.baselinePriorSynergistSets?.let { baseline ->
             (priorPlannedSynergistSets - baseline) >= 6.0
         } ?: false
-        val progression = decideProgression(
+        val requestedStrategy = decideProgression(
             performance = evaluation.performance,
             muscleState = muscleState,
             goal = request.profile.goal,
             candidate = evaluation.exercise,
             intent = request.intensityIntent,
-            effectiveRepRange = repRange,
+            effectiveRepRange = band,
             plannedPreFatigueTaxHigh = plannedPreFatigueTaxHigh,
         )
+        val decision = if (isWorkUnitExercise) LoadDecision(requestedStrategy, null) else
+            suggestWeight(request, evaluation.exercise, evaluation.performance, requestedStrategy, band)
+        val progression = decision.strategy
+        val suggestedWeight = decision.weight
+        val repRange = if (progression == "REDUCE_REPS") {
+            resetRepRange(band, evaluation.performance.latestAverageReps)
+        } else band
         val restSeconds = adjustRestForIntensity(
             restSeconds = resolveRest(goalProfile, evaluation.slotKind, evaluation.exercise),
             slotKind = evaluation.slotKind,
@@ -1334,32 +1341,6 @@ class WorkoutGenerationFacade(
                 if (evaluation.slotKind == SlotKind.CORE) 2 else 2,
                 5,
             )
-        val rawSuggestedWeight = if (isWorkUnitExercise) {
-            null
-        } else {
-            suggestWeight(
-                request = request,
-                candidate = evaluation.exercise,
-                performance = evaluation.performance,
-                progression = progression,
-                repRange = repRange,
-            )
-        }
-        val suggestedWeight = if (rawSuggestedWeight != null && request.programContext != null) {
-            // Avoid double-stacking program intensification on top of an already-applied INCREASE_LOAD jump.
-            val effectiveProgramMultiplier = if (progression == "INCREASE_LOAD" && request.programContext.loadMultiplier > 1.0) {
-                min(request.programContext.loadMultiplier, 1.05)
-            } else {
-                request.programContext.loadMultiplier
-            }
-            roundToIncrement(
-                value = rawSuggestedWeight * effectiveProgramMultiplier,
-                equipment = evaluation.exercise.equipment,
-                units = request.profile.units,
-            )
-        } else {
-            rawSuggestedWeight
-        }
         val rationale = buildString {
             append("Targets ${evaluation.exercise.targetMuscleGroup.lowercase()} because readiness is ${formatPercent(muscleState.readinessScore)}")
             append(" and weekly stimulus is ${formatDecimal(muscleState.weeklyStimulus)}.")
@@ -1371,19 +1352,26 @@ class WorkoutGenerationFacade(
                 IntensityPrescriptionIntent.HIGH_REPS -> append(" The day is biased toward higher reps with shorter rests and a little more accessory volume.")
                 IntensityPrescriptionIntent.STANDARD -> Unit
             }
-            if (usedExtendedRepBand) {
+            if (isCounterweight(evaluation.exercise.name, evaluation.exercise.equipment)) {
+                append(" Log assistance. Less assistance means more resistance.")
+            }
+            if (progression == "HOLD_AT_CEILING") {
+                append(" The next available weight exceeds a 10% step. Keep the current weight and consolidate reps.")
+            } else if (progression == "REDUCE_REPS") {
+                append(" The next lower setting is too far away. Reset the rep target instead.")
+            } else if (usedExtendedRepBand) {
                 append(" Rep ceiling is extended to absorb the next weight jump smoothly.")
             }
-            if (evaluation.performance.effortCreepDetected) {
+            if (progression == "HOLD_STEADY" && evaluation.performance.effortCreepDetected) {
                 append(" Holding load steady after last session hit failure with lower RIR-adjusted output.")
-            } else if (evaluation.performance.restCreepDetected) {
+            } else if (progression == "HOLD_STEADY" && evaluation.performance.restCreepDetected) {
                 append(" Holding load steady to consolidate reps at tighter rest intervals.")
             } else if (evaluation.performance.heavyPreFatigue && evaluation.performance.latestMissedTargets) {
                 append(" Holding load steady because last session's rep dip followed heavy pre-fatigue.")
             } else if (evaluation.performance.densityImproved) {
                 append(" Faster inter-set recovery credited as density progress.")
             }
-            append(" ${progression.replace('_', ' ').lowercase().replaceFirstChar { it.uppercase() }} is the overload axis.")
+            if (!isCounterweight(evaluation.exercise.name, evaluation.exercise.equipment)) append(" ${progression.replace('_', ' ').lowercase().replaceFirstChar { it.uppercase() }} is the overload axis.")
         }
         val decisionTrace = buildList {
             add("slot=${evaluation.slotKind.name.lowercase()}")
@@ -1676,8 +1664,9 @@ class WorkoutGenerationFacade(
         val latestTopSetReps = latestReps.maxOrNull()
         val latestAverageReps = latestReps.takeIf { it.isNotEmpty() }?.average()
         val latestTotalWorkingReps = latestReps.sum()
+        val assisted = latestWorkingSets.firstOrNull()?.isAssisted == true
         val latestWorkingWeight = latestWorkingSets
-            .mapNotNull { it.weight?.takeIf { w -> w > 0.0 } }
+            .mapNotNull { it.weight?.takeIf { w -> w > 0.0 || (assisted && w == 0.0) } }
             .maxOrNull()
         val latestRir = latestWorkingSets.firstNotNullOfOrNull { it.lastSetRir }
             ?: latest.second.firstNotNullOfOrNull { it.lastSetRir }
@@ -1709,7 +1698,7 @@ class WorkoutGenerationFacade(
         val sessionScores = activeSessions.map { (_, sets) ->
             sessionStrengthScore(sets)
         }
-        val workingE1rms = activeSessions.flatMap { (_, sets) ->
+        val workingE1rms = if (assisted) emptyList() else activeSessions.flatMap { (_, sets) ->
             val working = filterWorkingHistoricalSets(sets)
             val sessionRir = working.firstNotNullOfOrNull { it.lastSetRir }
             working.mapNotNull { set ->
@@ -1732,7 +1721,8 @@ class WorkoutGenerationFacade(
         val previousRir = previousWorkingSets.firstNotNullOfOrNull { it.lastSetRir }
             ?: previous?.second?.firstNotNullOfOrNull { it.lastSetRir }
         val previousAvgReps = previousWorkingSets.mapNotNull { it.actualReps }.takeIf { it.isNotEmpty() }?.average()
-        val previousWorkingWeight = previousWorkingSets.mapNotNull { it.weight?.takeIf { w -> w > 0.0 } }.maxOrNull()
+        val previousWorkingWeight = previousWorkingSets.mapNotNull { it.weight?.takeIf { w -> w > 0.0 || (assisted && w == 0.0) } }.maxOrNull()
+        val direction = if (assisted) -1 else 1
         val latestScore = sessionScores.firstOrNull()
         val previousScore = sessionScores.getOrNull(1)
 
@@ -1752,7 +1742,7 @@ class WorkoutGenerationFacade(
             latestRir >= targetRir &&
             latestWorkingWeight != null &&
             previousWorkingWeight != null &&
-            latestWorkingWeight >= previousWorkingWeight - 0.05 &&
+            direction * (latestWorkingWeight - previousWorkingWeight) >= -0.05 &&
             latestAverageReps != null &&
             previousAvgReps != null &&
             latestAverageReps >= previousAvgReps - 0.25
@@ -1770,7 +1760,7 @@ class WorkoutGenerationFacade(
             (latestMedianRest - baselineMedianRest) >= 45.0 &&
             latestWorkingWeight != null &&
             previousWorkingWeight != null &&
-            latestWorkingWeight <= previousWorkingWeight + 0.05
+            direction * (latestWorkingWeight - previousWorkingWeight) <= 0.05
 
         val densityImproved = !usingCrossLaneAnchor &&
             intensityIntent == IntensityPrescriptionIntent.HIGH_REPS &&
@@ -1780,7 +1770,7 @@ class WorkoutGenerationFacade(
             (baselineMedianRest - latestMedianRest) >= 20.0 &&
             latestWorkingWeight != null &&
             previousWorkingWeight != null &&
-            latestWorkingWeight >= previousWorkingWeight - 0.05 &&
+            direction * (latestWorkingWeight - previousWorkingWeight) >= -0.05 &&
             latestAverageReps != null &&
             previousAvgReps != null &&
             latestAverageReps >= previousAvgReps - 0.25 &&
@@ -1816,6 +1806,9 @@ class WorkoutGenerationFacade(
         }
 
         val plateauState = when {
+            assisted && latestWorkingWeight != null && previousWorkingWeight != null &&
+                latestWorkingWeight != previousWorkingWeight ->
+                if (latestWorkingWeight < previousWorkingWeight) PlateauState.PROGRESSING else PlateauState.REGRESSING
             exposureCount < 2 -> PlateauState.NEW_EXERCISE
             exposureCount < 4 -> PlateauState.LEARNING
             relativeTrend >= 0.02 -> PlateauState.PROGRESSING
@@ -1867,8 +1860,12 @@ class WorkoutGenerationFacade(
         effectiveRepRange: IntRange,
         plannedPreFatigueTaxHigh: Boolean,
     ): String {
+        if (performance.exposureCount == 0) return "HOLD_STEADY"
         if (performance.inactivityDays >= config.reentryDays) return "REGRESS_LOAD"
         if (performance.usingCrossLaneAnchor) return "HOLD_STEADY"
+        if (performance.latestMissedTargets) {
+            return if (performance.heavyPreFatigue) "HOLD_STEADY" else "REGRESS_LOAD"
+        }
         if (muscleState.readinessScore < config.lowReadinessFloor) return "HOLD_STEADY"
         if (muscleState.volumeStatus == GeneratorVolumeStatus.ABOVE_MRV) return "HOLD_STEADY"
         if (performance.effortCreepDetected) return "HOLD_STEADY"
@@ -1881,9 +1878,6 @@ class WorkoutGenerationFacade(
             muscleState.readinessScore > 0.65
         ) {
             return "ADD_SET"
-        }
-        if (performance.latestMissedTargets) {
-            return if (performance.heavyPreFatigue) "HOLD_STEADY" else "REGRESS_LOAD"
         }
         if (candidate.equipment.equals("Bodyweight", ignoreCase = true) && performance.latestCompletedAllTargets && performance.latestEffortWasEasy) {
             return "ADD_REPS"
@@ -2045,15 +2039,18 @@ class WorkoutGenerationFacade(
         performance: ExercisePerformance,
         progression: String,
         repRange: IntRange,
-    ): Double? {
-        if (normalizeValue(candidate.equipment) == "bodyweight") return null
-        val anchorWeight = performance.latestWorkingWeight ?: performance.recentBestWeight ?: return null
+    ): LoadDecision {
+        val unweighted = LoadDecision("HOLD_STEADY", null)
+        if (normalizeValue(candidate.equipment) == "bodyweight") return LoadDecision(progression, null)
+        val anchorWeight = performance.latestWorkingWeight ?: performance.recentBestWeight ?: return unweighted
+        val assisted = isCounterweight(candidate.name, candidate.equipment)
         val targetRepMid = (repRange.first + repRange.last) / 2.0
         val anchorReps = performance.latestAverageReps
             ?: performance.latestTargetRange?.let { (it.first + it.last) / 2.0 }
             ?: targetRepMid
 
         val baseWeight = when {
+            assisted || progression == "INCREASE_LOAD" || progression == "REGRESS_LOAD" -> anchorWeight
             performance.usingCrossLaneAnchor -> convertLoadAcrossRepTargets(
                 anchorWeight = anchorWeight,
                 anchorReps = anchorReps,
@@ -2083,16 +2080,19 @@ class WorkoutGenerationFacade(
             "REGRESS_LOAD" -> baseWeight * config.loadRegressionFactor
             else -> baseWeight
         }
-        val rounded = roundToIncrement(
-            value = adjusted,
-            equipment = candidate.equipment,
-            units = request.profile.units,
-        )
-        return when (progression) {
-            "INCREASE_LOAD" -> max(rounded, roundToIncrement(baseWeight + increment, candidate.equipment, request.profile.units))
-            "REGRESS_LOAD" -> min(rounded, baseWeight).coerceAtLeast(increment)
-            else -> rounded
+        val multiplier = request.programContext?.loadMultiplier ?: 1.0
+        // A lighter program day takes precedence over an earned increase.
+        val deload = multiplier < 1.0 && progression == "INCREASE_LOAD"
+        val strategy = if (deload) "HOLD_STEADY" else progression
+        val desired = when {
+            deload -> anchorWeight * multiplier
+            progression == "INCREASE_LOAD" -> adjusted
+            else -> adjusted * multiplier
         }
+        val settings = if (increment > anchorWeight * MAX_AUTOMATIC_STEP) {
+            request.history.filter { it.exerciseId == candidate.id && it.hasLoggedRepSignal() }.mapNotNull { it.weight }
+        } else emptyList()
+        return resolveLoad(strategy, anchorWeight, desired, increment, assisted, settings)
     }
 
     private fun movementNeed(candidate: GeneratorCatalogExercise, movementBalance: MovementBalance): Double {
@@ -2386,19 +2386,11 @@ class WorkoutGenerationFacade(
         return increments[equipment] ?: increments.getValue("default")
     }
 
-    private fun roundToIncrement(
-        value: Double,
-        equipment: String,
-        units: String,
-    ): Double {
-        val increment = equipmentIncrement(equipment, units)
-        return round(value / increment) * increment
-    }
-
     private fun sessionStrengthScore(sets: List<HistoricalExerciseSet>): Double {
         val workingSets = filterWorkingHistoricalSets(sets.filter { it.hasLoggedRepSignal() })
         if (workingSets.isEmpty()) return 0.0
         val sessionRir = workingSets.firstNotNullOfOrNull { it.lastSetRir }
+        if (workingSets.first().isAssisted) return workingSets.mapNotNull { it.actualReps }.average()
         val e1rms = workingSets.mapNotNull { set ->
             val reps = set.actualReps ?: return@mapNotNull null
             val weight = set.weight ?: return@mapNotNull null

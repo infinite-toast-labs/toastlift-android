@@ -973,6 +973,8 @@ private fun LoadRungCaliperBlock(
                 Text(
                     text = if (caliper.mode == RungCaliperMode.SET_MIGRATION) {
                         "${caliper.graduatedSetCount}/${caliper.totalSetCount} sets @ ${formatCleanDecimal(caliper.nextWeight)} ${caliper.unitLabel}"
+                    } else if (caliper.relativeJumpPercent > dev.toastlabs.toastlift.data.MAX_AUTOMATIC_STEP * 100) {
+                        "Manual step · ${caliper.unlockReps} rep goal"
                     } else {
                         "Unlocks ${formatCleanDecimal(caliper.nextWeight)} ${caliper.unitLabel} @ ${caliper.unlockReps} reps"
                     },

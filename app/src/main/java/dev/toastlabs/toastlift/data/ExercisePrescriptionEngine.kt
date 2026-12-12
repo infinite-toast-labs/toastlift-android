@@ -1,7 +1,6 @@
 package dev.toastlabs.toastlift.data
 
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.round
 import kotlin.math.roundToInt
 
@@ -32,8 +31,9 @@ class ExercisePrescriptionEngine {
             .filter { it.intensityCategory == request.intensityCategory }
         val effectiveDirectHistory = sameLaneDirectHistory.ifEmpty { directHistory }
         val usingCrossLaneHistory = sameLaneDirectHistory.isEmpty() && directHistory.isNotEmpty()
+        val assisted = isCounterweight(request.workoutExercise.name, request.workoutExercise.equipment)
         val similarityAnchors = loggedHistory
-            .filter { it.exerciseId != request.workoutExercise.exerciseId && it.weight != null }
+            .filter { !assisted && !it.isAssisted && it.exerciseId != request.workoutExercise.exerciseId && it.weight != null }
             .map { it to similarityScore(request.exerciseDetail, request.workoutExercise, it) }
             .filter { it.second > 0.0 }
             .sortedByDescending { it.second }
@@ -89,9 +89,14 @@ class ExercisePrescriptionEngine {
             usingCrossLaneHistory = usingCrossLaneHistory,
         )
         if (directRecommendation != null) {
-            return directRecommendation.copy(recommendedRepCount = recommendedReps ?: directRecommendation.recommendedRepCount)
+            return directRecommendation
         }
 
+        if (assisted) {
+            return ExercisePrescription(request.workoutExercise.repRange, recommendedReps, null,
+                plannedSetCount, RecommendationSource.NONE, 0.0,
+                listOf("Log the assistance setting to establish your starting point."))
+        }
         val similarRecommendation = recommendFromSimilarHistory(
             request = request,
             repRange = repRange,
@@ -122,11 +127,8 @@ class ExercisePrescriptionEngine {
         return ExercisePrescription(
             repRange = request.workoutExercise.repRange,
             recommendedRepCount = recommendedReps ?: latestMinReps,
-            recommendedWeight = roundToEquipmentIncrement(
-                value = plannedLoadTarget,
-                equipment = request.workoutExercise.equipment,
-                units = request.profile?.units ?: "imperial",
-            ),
+            // The generator has already resolved the final setting, including fractional pins.
+            recommendedWeight = plannedLoadTarget,
             setCount = request.plannedSetCount ?: request.workoutExercise.sets,
             source = request.plannedLoadSource,
             confidence = if (directHistory.isNotEmpty()) 0.92 else 0.72,
@@ -151,6 +153,9 @@ class ExercisePrescriptionEngine {
         val latestTargetMiss = latestAverageReps?.let { it < repRange.first.toDouble() } ?: false
 
         return when {
+            overloadStrategy == "HOLD_AT_CEILING" -> repRange.last
+            overloadStrategy == "REDUCE_REPS" || overloadStrategy == "REDUCE_ASSISTANCE" ||
+                overloadStrategy == "ADD_ASSISTANCE" -> repRange.first
             overloadStrategy == "INCREASE_LOAD" -> repRange.first
             overloadStrategy == "REGRESS_LOAD" -> repRange.first
             overloadStrategy == "ADD_REPS" -> {
@@ -181,7 +186,9 @@ class ExercisePrescriptionEngine {
             ?: return null
         val latestAvgReps = latestSession.mapNotNull(HistoricalExerciseSet::actualReps).takeIf { it.isNotEmpty() }?.average()
         val targetMidReps = repRange?.let { (it.first + it.last) / 2.0 }
+        val assisted = isCounterweight(request.workoutExercise.name, request.workoutExercise.equipment)
         val anchoredWeight = when {
+            assisted -> latestWeight
             request.workoutExercise.suggestedWeight != null -> request.workoutExercise.suggestedWeight
             usingCrossLaneHistory && latestAvgReps != null && targetMidReps != null -> {
                 convertLoadAcrossRepTargets(
@@ -204,35 +211,30 @@ class ExercisePrescriptionEngine {
             "REGRESS_LOAD" -> anchoredWeight * 0.94
             else -> anchoredWeight
         }
-        val roundedWeight = roundToEquipmentIncrement(
-            value = adjustedWeight,
-            equipment = request.workoutExercise.equipment,
-            units = units,
-        )
-        val finalWeight = when (strategy) {
-            "INCREASE_LOAD" -> max(
-                roundedWeight,
-                roundToEquipmentIncrement(anchoredWeight + increment, request.workoutExercise.equipment, units),
-            )
-            "REGRESS_LOAD" -> min(roundedWeight, anchoredWeight).coerceAtLeast(increment)
-            else -> roundedWeight
-        }
+        val resolved = resolveLoad(strategy ?: "HOLD_STEADY", latestWeight, adjustedWeight, increment,
+            assisted, directHistory.mapNotNull { it.weight })
+        val finalWeight = resolved.weight
+        val resetRange = if (resolved.strategy == "REDUCE_REPS" && strategy != "REDUCE_REPS" && repRange != null) {
+            resetRepRange(repRange, latestAvgReps)
+        } else null
         val latestMinReps = latestSession.mapNotNull(HistoricalExerciseSet::actualReps).minOrNull()
         val recommendedReps = recommendRepCount(
-            repRange = repRange,
+            repRange = resetRange ?: repRange,
             goal = request.profile?.goal,
-            overloadStrategy = strategy,
+            overloadStrategy = resolved.strategy,
             sameLaneHistory = sameLaneHistory,
         ) ?: latestMinReps
         return ExercisePrescription(
-            repRange = request.workoutExercise.repRange,
+            repRange = resetRange?.let { "${it.first}-${it.last}" } ?: request.workoutExercise.repRange,
             recommendedRepCount = recommendedReps,
             recommendedWeight = finalWeight,
             setCount = request.plannedSetCount ?: request.workoutExercise.sets,
             source = RecommendationSource.DIRECT_HISTORY,
             confidence = if (usingCrossLaneHistory) 0.80 else 0.92,
             rationale = listOf(
-                if (usingCrossLaneHistory) {
+                if (assisted) {
+                    "Used the recorded machine assistance setting. Less assistance is harder."
+                } else if (usingCrossLaneHistory) {
                     "Converted from direct exercise history in another intensity lane."
                 } else {
                     "Used direct exercise history in the matching intensity lane as the primary anchor."
@@ -252,7 +254,7 @@ class ExercisePrescriptionEngine {
         val weightedAverage = topAnchors.sumOf { (set, score) -> (set.weight ?: 0.0) * score } /
             topAnchors.sumOf { it.second }
         val bestKnownForEquipment = request.history
-            .filter { it.hasLoggedRepSignal() && it.weight != null && it.exerciseId != request.workoutExercise.exerciseId }
+            .filter { !it.isAssisted && it.hasLoggedRepSignal() && it.weight != null && it.exerciseId != request.workoutExercise.exerciseId }
             .filter { normalize(it.equipmentClass()) == normalize(request.workoutExercise.equipment) }
             .maxOfOrNull { it.weight ?: 0.0 }
         val conservativeEstimate = weightedAverage * 0.82

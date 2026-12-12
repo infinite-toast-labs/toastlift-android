@@ -282,7 +282,7 @@ internal fun buildExerciseTrendPresentation(
     val resolvedEquipment = equipment
         ?: historySets.firstOrNull { it.exerciseId == exerciseId && !it.equipment.isNullOrBlank() }?.equipment
     val increment = presentationWeightIncrement(resolvedEquipment, units)
-    val rungCaliper = buildLoadRungCaliper(
+    val rungCaliper = if (isCounterweight(exerciseName, resolvedEquipment)) null else buildLoadRungCaliper(
         points = smoothedActive,
         intensityFilter = intensityFilter,
         increment = increment,
@@ -356,7 +356,7 @@ internal fun buildExerciseMicroSparklines(
     historySets: List<HistoricalExerciseSet>,
     zoneId: ZoneId = ZoneId.systemDefault(),
 ): Map<Long, ExerciseMicroSparkline> {
-    val logged = historySets.filter { it.hasLoggedRepSignal() }
+    val logged = historySets.filter { it.hasLoggedRepSignal() && !it.isAssisted }
     if (logged.isEmpty()) return emptyMap()
     return logged.groupBy { it.exerciseId }.mapNotNull { (exerciseId, sets) ->
         val sessions = buildSessionPoints(sets = sets, unitLabel = "lb", zoneId = zoneId)
@@ -407,7 +407,7 @@ internal fun buildStrengthHorizonSummary(
     nowUtc: Instant = Instant.now(),
     zoneId: ZoneId = ZoneId.systemDefault(),
 ): StrengthHorizonSummary? {
-    val logged = historySets.filter { it.hasLoggedRepSignal() }
+    val logged = historySets.filter { it.hasLoggedRepSignal() && !it.isAssisted }
     if (logged.isEmpty()) return null
     val unitLabel = presentationUnitLabel(units)
 
@@ -669,6 +669,23 @@ internal fun buildActiveExerciseTargetRationale(
         }
         .sumOf { it.sets.size }
 
+    if (isCounterweight(exercise.name, exercise.equipment)) {
+        val previous = latestSameLane?.workingWeights?.maxOrNull()
+        val change = if (previous != null && prescribedWeight != null) previous - prescribedWeight else null
+        val amount = prescribedWeight?.let { "${formatCleanDecimal(it)} $unitLabel assistance" } ?: "Set assistance"
+        return ActiveExerciseTargetRationale(
+            laneLabel, "$laneLabel · $amount",
+            latestSameLane?.let { "Last assistance · ${it.workingSetsSummary}" } ?: "Establish your assistance setting.",
+            "Log the counterweight. Less assistance means more resistance.",
+            when {
+                change == null -> "Choose a starting setting for the target reps."
+                change > 0 -> "Use less assistance and restart at the lower rep target."
+                change < 0 -> "Use more assistance to rebuild reps."
+                else -> "Build reps at this assistance setting."
+            },
+            if (change != null && change > 0) TargetRationaleTone.PROGRESS else TargetRationaleTone.HOLD,
+        )
+    }
     if (latestSameLane == null) {
         val targetSnippet = buildTargetSnippet(prescribedWeight, prescribedReps, unitLabel)
         val lastLine = if (latestAny != null) {
@@ -732,6 +749,16 @@ internal fun buildActiveExerciseTargetRationale(
                 TargetRationaleTone.PROGRESS,
             )
         }
+        relativeJump > MAX_AUTOMATIC_STEP && weightDelta == 0.0 && prescribedReps == repRange?.last -> Triple(
+            "$laneLabel · Hold $targetSnippet",
+            "The next standard step exceeds 10%. Keep this weight or log a smaller available step.",
+            TargetRationaleTone.HOLD,
+        )
+        stepExtended && relativeJump > MAX_AUTOMATIC_STEP && weightDelta == 0.0 -> Triple(
+            "$laneLabel · $targetSnippet (climb to ${effectiveRange.last})",
+            "Build reps at this weight. The standard step exceeds 10%, so a larger jump needs a manual choice.",
+            TargetRationaleTone.RUNWAY,
+        )
         stepExtended && prescribedReps != null && lastWeight != null -> {
             val jumpPct = (relativeJump * 100.0).roundToInt()
             val nextWeight = lastWeight + increment
@@ -804,7 +831,8 @@ internal fun buildCompletionReceiptOverloadLedger(
         val completedSets = exercise.sets.filter { it.hasLoggedRepSignal() }
         if (completedSets.isEmpty()) return@forEachIndexed
 
-        val currentWorking = filterWorkingSessionSets(completedSets)
+        val assisted = isCounterweight(exercise.name, exercise.equipment)
+        val currentWorking = if (assisted) completedSets else filterWorkingSessionSets(completedSets)
         val currentTopWeight = currentWorking.mapNotNull { it.weight.toDoubleOrNull()?.takeIf { w -> w > 0.0 } }.maxOrNull()
         val currentTotalReps = currentWorking.sumOf { it.reps.toIntOrNull() ?: 0 }
         val currentRir = exercise.lastSetRepsInReserve
@@ -836,6 +864,21 @@ internal fun buildCompletionReceiptOverloadLedger(
         )
         val prior = priorPoints.lastOrNull() ?: return@forEachIndexed
 
+        if (assisted) {
+            val before = prior.workingWeights.maxOrNull() ?: return@forEachIndexed
+            val after = currentWorking.mapNotNull { it.weight.toDoubleOrNull() }.maxOrNull() ?: return@forEachIndexed
+            if (after != before) {
+                val progressed = after < before
+                rows += CompletionReceiptOverloadRowSnapshot(
+                    exercise.exerciseId, exercise.name, exercise.intensityCategory,
+                    if (progressed) OverloadLedgerAxis.LOAD else OverloadLedgerAxis.HELD_CONTEXT,
+                    if (progressed) "Less assistance" else "More assistance",
+                    "${formatCleanDecimal(after - before)} $unitLabel",
+                    "Counterweight ${formatCleanDecimal(before)} → ${formatCleanDecimal(after)} $unitLabel",
+                )
+                return@forEachIndexed
+            }
+        }
         val priorWeight = prior.topWeight
         val weightDiff = if (currentTopWeight != null && priorWeight != null && priorWeight > 0.0) {
             currentTopWeight - priorWeight
@@ -980,20 +1023,20 @@ private fun buildSessionPoints(
 
             val first = orderedAll.first()
             val sessionRir = orderedAll.firstNotNullOfOrNull { it.lastSetRir }
-            val rawE1Rm = working.mapNotNull e1rm@{ set ->
+            val rawE1Rm = if (first.isAssisted) null else working.mapNotNull e1rm@{ set ->
                 val r = set.actualReps?.takeIf { it > 0 } ?: return@e1rm null
                 val w = set.weight?.takeIf { it > 0.0 } ?: return@e1rm null
                 estimatedOneRepMax(w, r, rir = null)
             }.maxOrNull()
-            val adjE1Rm = working.mapNotNull e1rm@{ set ->
+            val adjE1Rm = if (first.isAssisted) null else working.mapNotNull e1rm@{ set ->
                 val r = set.actualReps?.takeIf { it > 0 } ?: return@e1rm null
                 val w = set.weight?.takeIf { it > 0.0 } ?: return@e1rm null
                 estimatedOneRepMax(w, r, rir = sessionRir)
             }.maxOrNull()
-            val topWeight = working.mapNotNull { it.weight?.takeIf { w -> w > 0.0 } }.maxOrNull()
-            val totalVolume = working.sumOf { (it.actualReps ?: 0) * (it.weight ?: 0.0) }
+            val topWeight = if (first.isAssisted) null else working.mapNotNull { it.weight?.takeIf { w -> w > 0.0 } }.maxOrNull()
+            val totalVolume = if (first.isAssisted) 0.0 else working.sumOf { (it.actualReps ?: 0) * (it.weight ?: 0.0) }
             val workingReps = working.mapNotNull { it.actualReps?.takeIf { r -> r > 0 } }
-            val workingWeights = working.mapNotNull { it.weight?.takeIf { w -> w > 0.0 } }
+            val workingWeights = working.mapNotNull { it.weight?.takeIf { w -> w > 0.0 || (first.isAssisted && w == 0.0) } }
             val totalWorkingReps = workingReps.sum()
             val retention = computeRepRetention(workingReps)
             val medianRest = computeMedianRestFromInstants(orderedAll.mapNotNull { it.setCompletedAtUtc })
