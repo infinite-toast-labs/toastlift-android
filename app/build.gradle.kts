@@ -105,6 +105,7 @@ android {
         targetSdk = 36
         versionCode = sourceVersion.versionCode
         versionName = sourceVersionName
+        buildConfigField("String", "SOURCE_REVISION", "\"${buildLabel.take(8).takeIf { it.matches(Regex("[0-9a-f]{7,8}")) }.orEmpty()}\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

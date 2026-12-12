@@ -46,14 +46,23 @@ def summarize(trace, weeks, first, budget):
             counts["zero_reps"] += e["actual"].count(0)
             counts["missed_floor"] += min(e["actual"]) < int(e["range"].split("-")[0])
             counts["below_prefill"] += min(e["actual"]) < e["target"]
-            counts["assisted"] += "assisted" in e["name"].lower() and e["equipment"] == "Machine"
+            assisted = e.get("assisted", "assisted" in e["name"].lower() and e["equipment"] == "Machine")
+            counts["assisted"] += assisted
             counts["similar_regress"] += action == "REGRESS_LOAD" and e["source"] == "SIMILAR_EXERCISE_HISTORY"
             muscle_sets[e["muscle"]] += len(e["actual"])
             prev = history.get(key)
             if prev:
                 counts["repeat"] += 1
                 load, old = e.get("load"), prev.get("load")
-                if load and old:
+                if assisted and load is not None and old is not None:
+                    if action in ("INCREASE_LOAD", "REDUCE_ASSISTANCE", "REGRESS_LOAD", "ADD_ASSISTANCE"):
+                        counts["assistance_changes"] += 1
+                        harder = action in ("INCREASE_LOAD", "REDUCE_ASSISTANCE")
+                        counts["wrong_assistance"] += (load >= old if harder else load <= old)
+                if action == "REDUCE_REPS":
+                    counts["rep_resets"] += 1
+                    counts["no_rep_reset"] += e["target"] >= prev["target"]
+                if load and old and not assisted:
                     counts["loaded_repeat"] += 1
                     counts["higher_load"] += load > old
                     counts["lower_load"] += load < old
@@ -63,7 +72,6 @@ def summarize(trace, weeks, first, budget):
                     counts["other_increase"] += load > old and action != "INCREASE_LOAD"
                     if action == "INCREASE_LOAD":
                         counts["jump"] += 1
-                        counts["assisted_increase"] += "assisted" in e["name"].lower() and e["equipment"] == "Machine"
                         counts["jump_gt25"] += load > old * 1.25
                         counts["jump_gt10"] += load > old * 1.10
                         counts["jump_miss"] += min(e["actual"]) < int(e["range"].split("-")[0])
@@ -223,6 +231,7 @@ def report(folder, export, followup, weeks):
             predictions.append(forecast)
         c = result["counts"]
         print(f"{scenario:9} {len(trace)} sessions  {c['slots']} exercises  {c['INCREASE_LOAD']} load increases  "
+              f"{c['HOLD_AT_CEILING']} ceiling holds  {c['wrong_assistance']}/{c['assistance_changes']} wrong assistance  "
               f"{c['no_extra_set']}/{c['add_set_repeat']} add-set calls without more sets")
     out["equipment_changed_sessions"] = sum(a != b for a, b in zip(choice["TAP_RIR"], choice["BOUND"]))
     if followup:

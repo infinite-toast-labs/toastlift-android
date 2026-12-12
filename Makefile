@@ -57,6 +57,7 @@ help:
 	@echo "  make build-release                - Build unsigned release APK"
 	@echo "  make build-zstore                 - Build the unsigned, production-surface Zstore APK"
 	@echo "  make verify-zstore-candidate      - Build and verify the secret-free Zstore candidate"
+	@echo "  make ship-apk                     - Prepare a verified unsigned APK and provenance on clean, pushed main"
 	@echo "  make build-prod                   - Build release APK; signs it when TOASTLIFT_PLAY_UPLOAD_* values are configured"
 	@echo "  make bundle-prod                  - Build Play Store Android App Bundle"
 	@echo "  make verify-release-no-internet   - Fail if the Play release manifest declares INTERNET"
@@ -536,3 +537,18 @@ backtest:
 
 test-replay:
 	python3 -m unittest discover -s scripts -p 'test_replay*.py'
+
+.PHONY: ship-apk
+ship-apk:
+	@set -eu; umask 077; \
+	commit=$$(git rev-parse HEAD); short=$$(git rev-parse --short=8 HEAD); \
+	check_main() { test "$$(git branch --show-current)" = main && \
+		test -z "$$(git status --porcelain)" && test "$$(git rev-parse HEAD)" = "$$commit" && \
+		test "$$commit" = "$$(git rev-parse origin/main)" || \
+		{ echo "A clean main matching origin/main is required." >&2; exit 1; }; }; \
+	check_main; \
+	TOASTLIFT_BUILD_LABEL="$$short" $(MAKE) verify-zstore-candidate; \
+	check_main; \
+	out="dist/toastlift-v$$(cat version.txt)-$$short"; \
+	scripts/write_zstore_provenance.sh "$(ZSTORE_APK)" "$$commit" "$$(sed -n 's/^APPREVEAL_COMMIT=//p' ci/android-ci.env)" "$$out"; \
+	cp "$(ZSTORE_APK)" "$$out/"

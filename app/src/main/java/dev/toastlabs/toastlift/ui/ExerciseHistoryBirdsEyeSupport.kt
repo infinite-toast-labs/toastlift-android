@@ -151,8 +151,15 @@ internal fun formatBirdsEyeWeightValue(weight: Double): String {
 private fun chronologicalWorkingSets(entry: ExerciseHistoryEntry): List<ExerciseHistorySet> =
     entry.workingSets.sortedBy { it.setNumber }
 
-private fun sessionPrimaryWeight(sets: List<ExerciseHistorySet>): Double =
-    sets.mapNotNull { it.weight?.takeIf { w -> w > 0.0 } }.maxOrNull() ?: 0.0
+private fun sessionPrimaryWeight(sets: List<ExerciseHistorySet>, assisted: Boolean): Double =
+    if (assisted) sets.mapNotNull { it.weight }.minOrNull() ?: 0.0
+    else sets.mapNotNull { it.weight?.takeIf { w -> w > 0.0 } }.maxOrNull() ?: 0.0
+
+private fun assistanceDelta(diff: Double) = Triple(
+    if (diff < 0) OverloadDeltaKind.WeightUp else OverloadDeltaKind.Decreased,
+    (if (diff > 0) "+" else "") + formatBirdsEyeWeightValue(diff) + " lb",
+    BirdsEyeDeltaColumn.Weight,
+)
 
 private fun sessionTotalReps(sets: List<ExerciseHistorySet>): Int =
     sets.sumOf { it.reps ?: 0 }
@@ -217,7 +224,7 @@ internal fun buildExerciseHistoryBirdsEyeRows(
 
     val rows = chronological.mapIndexed { index, entry ->
         val sets = chronologicalWorkingSets(entry)
-        val primaryWeight = sessionPrimaryWeight(sets)
+        val primaryWeight = sessionPrimaryWeight(sets, entry.assisted)
         val totalReps = sessionTotalReps(sets)
         val (weightLabel, perSetWeightsLabel) = formatSessionWeightSummary(sets)
         val repsLabel = formatSessionReps(sets)
@@ -228,6 +235,7 @@ internal fun buildExerciseHistoryBirdsEyeRows(
             val weightDiff = primaryWeight - previousWeight!!
             val repDiff = totalReps - previousTotalReps!!
             when {
+                entry.assisted && abs(weightDiff) > WEIGHT_EPSILON -> assistanceDelta(weightDiff)
                 weightDiff > WEIGHT_EPSILON -> {
                     Triple(
                         OverloadDeltaKind.WeightUp,
@@ -318,7 +326,8 @@ internal fun buildExerciseHistoryLiveRow(
         formatSessionWeightSummary(liveSets)
     }
     val repsLabel = formatSessionReps(liveSets)
-    val livePrimaryWeight = sessionPrimaryWeight(liveSets)
+    val assisted = dev.toastlabs.toastlift.data.isCounterweight(liveExercise.name, liveExercise.equipment)
+    val livePrimaryWeight = sessionPrimaryWeight(liveSets, assisted)
     val liveTotalReps = sessionTotalReps(liveSets)
 
     val lastEntry = entries.firstOrNull()
@@ -326,9 +335,10 @@ internal fun buildExerciseHistoryLiveRow(
         Triple(OverloadDeltaKind.Baseline, null, null)
     } else {
         val lastSets = chronologicalWorkingSets(lastEntry)
-        val weightDiff = livePrimaryWeight - sessionPrimaryWeight(lastSets)
+        val weightDiff = livePrimaryWeight - sessionPrimaryWeight(lastSets, assisted)
         val repDiff = liveTotalReps - sessionTotalReps(lastSets)
         when {
+            assisted && abs(weightDiff) > WEIGHT_EPSILON -> assistanceDelta(weightDiff)
             weightDiff > WEIGHT_EPSILON -> Triple(
                 OverloadDeltaKind.WeightUp,
                 "+${formatBirdsEyeWeightValue(weightDiff)} lb",
@@ -403,11 +413,11 @@ internal fun paginateBirdsEyeRows(
     }
 }
 
-private fun formatTopSetLabel(sets: List<ExerciseHistorySet>): String {
+private fun formatTopSetLabel(sets: List<ExerciseHistorySet>, assisted: Boolean): String {
     if (sets.isEmpty()) return "--"
     val topSet = sets.maxWithOrNull(
         compareBy<ExerciseHistorySet>(
-            { it.weight?.takeIf { w -> w > 0.0 } ?: 0.0 },
+            { if (assisted) -(it.weight ?: Double.MAX_VALUE) else it.weight ?: 0.0 },
             { it.reps ?: -1 },
             { -it.setNumber },
         ),
@@ -441,7 +451,7 @@ internal fun buildExerciseHistoryBirdsEyeSummary(
         includeYear = false,
         zoneId = zoneId,
     )
-    val topSetLabel = formatTopSetLabel(newestSets)
+    val topSetLabel = formatTopSetLabel(newestSets, newest.assisted)
     val setWord = if (newestSets.size == 1) "set" else "sets"
     val (weightRangeLabel, _) = formatSessionWeightSummary(newestSets)
     val setsOverviewLabel = "${newestSets.size} $setWord · $weightRangeLabel"
@@ -463,8 +473,8 @@ internal fun buildExerciseHistoryBirdsEyeSummary(
         includeYear = includeYearOnComparison,
         zoneId = zoneId,
     )
-    val newestWeight = sessionPrimaryWeight(newestSets)
-    val previousWeight = sessionPrimaryWeight(previousSets)
+    val newestWeight = sessionPrimaryWeight(newestSets, newest.assisted)
+    val previousWeight = sessionPrimaryWeight(previousSets, newest.assisted)
     val newestReps = sessionTotalReps(newestSets)
     val previousReps = sessionTotalReps(previousSets)
 
@@ -472,6 +482,9 @@ internal fun buildExerciseHistoryBirdsEyeSummary(
     val repDiff = newestReps - previousReps
 
     val (deltaLabel, contextLabel, positive) = when {
+        newest.assisted && abs(weightDiff) > WEIGHT_EPSILON -> Triple(
+            assistanceDelta(weightDiff).second, "in assistance since $previousDateLabel", weightDiff < 0,
+        )
         weightDiff > WEIGHT_EPSILON -> Triple(
             "+${formatBirdsEyeWeightValue(weightDiff)} lb",
             "in top weight since $previousDateLabel",

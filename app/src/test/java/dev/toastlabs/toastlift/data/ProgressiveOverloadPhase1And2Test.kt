@@ -177,7 +177,7 @@ class ProgressiveOverloadPhase1And2Test {
     }
 
     @Test
-    fun lightDumbbellStepEconomicsExtendsRepCeilingAndGuaranteesNextIncrementOnLoadJump() {
+    fun lightDumbbellStepEconomicsExtendsRepCeilingAndHoldsWhenNextStepIsTooLarge() {
         val lateralRaise = candidate(
             id = 105L,
             name = "Dumbbell Lateral Raise",
@@ -209,7 +209,7 @@ class ProgressiveOverloadPhase1And2Test {
         assertEquals("ADD_REPS", extendedResult.overloadStrategy)
         assertEquals(20.0, extendedResult.suggestedWeight ?: 0.0, 0.01)
 
-        // Once user masters the extended ceiling (18 reps @ 20 lb, RIR 2), INCREASE_LOAD must jump to 25 lb (not round back to 20 lb!)
+        // Reaching the extended ceiling does not make a 25% jump an appropriate automatic setting.
         val readyHistory = listOf(
             historySet(lateralRaise.id, lateralRaise.name, "2026-12-05T18:00:00Z", 1, "8-18", 18, 20.0, 2, ExerciseIntensityCategory.HIGH_REPS, targetMuscle = "Shoulders"),
             historySet(lateralRaise.id, lateralRaise.name, "2026-12-05T18:00:00Z", 2, "8-18", 18, 20.0, 2, ExerciseIntensityCategory.HIGH_REPS, targetMuscle = "Shoulders"),
@@ -226,8 +226,8 @@ class ProgressiveOverloadPhase1And2Test {
             ),
         ).exercises.single()
 
-        assertEquals("INCREASE_LOAD", jumpResult.overloadStrategy)
-        assertEquals(25.0, jumpResult.suggestedWeight ?: 0.0, 0.01)
+        assertEquals("HOLD_AT_CEILING", jumpResult.overloadStrategy)
+        assertEquals(20.0, jumpResult.suggestedWeight ?: 0.0, 0.01)
     }
 
     @Test
@@ -528,6 +528,89 @@ class ProgressiveOverloadPhase1And2Test {
                 assertTrue("Expected exercises for $goal/$intent", result.exercises.isNotEmpty())
             }
         }
+    }
+
+    @Test
+    fun machineAssistanceProgressesDownAndRecoversUp() {
+        val machine = candidate(201, "Assisted Pull-Up Machine", "Back", "Machine", "Compound", listOf("Vertical Pull"))
+        fun plan(reps: Int, weight: Double) = facade.generate(
+            request(profile(), FORMULA_A_SPLIT_PROGRAM_NAME, "pull_day",
+                intensityIntent = IntensityPrescriptionIntent.HEAVY, candidates = listOf(machine),
+                history = (1..3).map {
+                    historySet(machine.id, machine.name, "2026-12-05T18:00:00Z", it, "4-8", reps, weight, 2,
+                        ExerciseIntensityCategory.HEAVY, "Back")
+                })
+        ).exercises.single()
+        val win = plan(8, 70.0)
+        assertEquals("REDUCE_ASSISTANCE", win.overloadStrategy)
+        assertEquals(65.0, win.suggestedWeight!!, 0.001)
+        assertEquals(75.0, plan(3, 70.0).suggestedWeight!!, 0.001)
+        assertEquals(0.0, plan(8, 0.0).suggestedWeight!!, 0.001)
+        assertEquals(5.0, plan(3, 0.0).suggestedWeight!!, 0.001)
+        assertTrue(!isCounterweight("Dip Machine", "Machine"))
+        assertTrue(!isCounterweight("Assisted Dip", "Bodyweight"))
+    }
+
+    @Test
+    fun assistedColdStartNeedsOwnHistoryAndNeverBorrowsResistance() {
+        val dip = WorkoutExercise(202, "Assisted Dip Machine", "Upper Body", "Chest", "Machine", 3, "8-12", 75, "")
+        val history = listOf(historySet(203, "Chest Press", "2026-12-05T18:00:00Z", 1, "8-12", 10, 180.0,
+            2, ExerciseIntensityCategory.STANDARD))
+        val cold = prescriptionEngine.prescribe(ExercisePrescriptionRequest(dip, null, profile(), history))
+        assertEquals(null, cold.recommendedWeight)
+        val direct = history.single().copy(exerciseId = dip.exerciseId, exerciseName = dip.name, weight = 65.0)
+        val otherLane = prescriptionEngine.prescribe(ExercisePrescriptionRequest(dip.copy(repRange = "4-6"),
+            null, profile(), listOf(direct), intensityCategory = ExerciseIntensityCategory.HEAVY))
+        assertEquals(65.0, otherLane.recommendedWeight!!, 0.001)
+    }
+
+    @Test
+    fun lightStepsRespectKnownSettingsAndNeverRoundResetsBackUp() {
+        for (load in listOf(5.0, 10.0, 15.0, 20.0, 45.0)) {
+            val decision = resolveLoad("INCREASE_LOAD", load, load * 1.025, 5.0, false)
+            assertEquals(LoadDecision("HOLD_AT_CEILING", load), decision)
+        }
+        assertEquals(LoadDecision("INCREASE_LOAD", 27.5),
+            resolveLoad("INCREASE_LOAD", 25.0, 25.625, 5.0, false, listOf(27.5, 30.0)))
+        assertEquals(LoadDecision("REGRESS_LOAD", 20.0), resolveLoad("REGRESS_LOAD", 25.0, 23.5, 5.0, false))
+        assertEquals(LoadDecision("REDUCE_REPS", 5.0), resolveLoad("REGRESS_LOAD", 5.0, 4.7, 5.0, false))
+        for (step in listOf(1.0, 2.0, 2.5, 5.0)) {
+            for (i in 1..200) {
+                val anchor = i * 0.5
+                for (action in listOf("INCREASE_LOAD", "HOLD_STEADY", "ADD_REPS", "REGRESS_LOAD")) {
+                    val result = resolveLoad(action, anchor, anchor * 1.5, step, false)
+                    val weight = requireNotNull(result.weight)
+                    assertTrue(weight > 0 && weight <= anchor * 1.1)
+                    if (result.strategy == "INCREASE_LOAD") assertTrue(weight > anchor)
+                    if (result.strategy == "REGRESS_LOAD") assertTrue(weight < anchor)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun missedFloorOnLightCableResetsPrefilledReps() {
+        val curl = candidate(204, "Cable Curl", "Biceps", "Cable", "Isolation", listOf("Elbow Flexion"))
+        val prior = (1..4).map { day ->
+            historySet(curl.id, curl.name, "2026-12-0${day}T18:00:00Z", 1, "13-20", 11, 15.0, 1,
+                ExerciseIntensityCategory.HIGH_REPS, "Biceps").copy(equipment = "Cable")
+        }
+        val e = facade.generate(request(profile(), FORMULA_A_SPLIT_PROGRAM_NAME, "pull_day",
+            intensityIntent = IntensityPrescriptionIntent.HIGH_REPS, candidates = listOf(curl), history = prior))
+            .exercises.single()
+        assertEquals("REDUCE_REPS", e.overloadStrategy)
+        val exercise = WorkoutExercise(e.exerciseId, e.name, e.bodyRegion, e.targetMuscleGroup, e.equipment,
+            e.setCount, e.repRange, e.restSeconds, e.rationale, e.suggestedWeight, e.overloadStrategy)
+        val rx = prescriptionEngine.prescribe(ExercisePrescriptionRequest(exercise, null, profile(), prior,
+            plannedLoadTarget = e.suggestedWeight, intensityCategory = ExerciseIntensityCategory.HIGH_REPS))
+        assertEquals(15.0, rx.recommendedWeight!!, 0.001)
+        assertTrue(rx.recommendedRepCount!! <= 11)
+        val direct = prescriptionEngine.prescribe(ExercisePrescriptionRequest(
+            exercise.copy(repRange = "13-20", overloadStrategy = "REGRESS_LOAD"), null, profile(), prior,
+            intensityCategory = ExerciseIntensityCategory.HIGH_REPS))
+        assertEquals("11-20", direct.repRange)
+        assertEquals(11, direct.recommendedRepCount)
+        assertEquals(15.0, direct.recommendedWeight!!, 0.001)
     }
 
     private fun request(

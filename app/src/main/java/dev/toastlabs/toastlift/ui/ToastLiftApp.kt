@@ -11307,6 +11307,13 @@ private fun ProfileEditor(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (dev.toastlabs.toastlift.BuildConfig.SOURCE_REVISION.isNotBlank()) {
+                    Text(
+                        "ToastLift ${dev.toastlabs.toastlift.BuildConfig.VERSION_NAME} · ${dev.toastlabs.toastlift.BuildConfig.SOURCE_REVISION}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 onOpenPrivacyPolicy?.let { openPrivacyPolicy ->
                     OutlinedButton(
                         onClick = openPrivacyPolicy,
@@ -17432,14 +17439,17 @@ private fun ActiveExercisePerformanceStatsRow(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         MiniTag(
-            text = "Max: ${formatExercisePerformanceWeight(stats.maxWeight)} x ${stats.maxWeightReps}",
+            text = (if (stats.assisted) "Least assistance " else "Max: ") +
+                "${formatExercisePerformanceWeight(stats.maxWeight)} x ${stats.maxWeightReps}",
         )
         stats.averageWeightLastFiveSessions?.let { averageWeight ->
             MiniTag(
                 text = "Avg: ${formatExercisePerformanceWeight(averageWeight)}",
             )
         }
-        if (hasPendingSets) {
+        if (hasPendingSets && !stats.assisted &&
+            SESSION_WEIGHT_JUMP_LB <= stats.maxWeight * dev.toastlabs.toastlift.data.MAX_AUTOMATIC_STEP
+        ) {
             ClickableMiniTag(
                 text = "Try ${formatExercisePerformanceWeight(stats.maxWeight + SESSION_WEIGHT_JUMP_LB)}",
                 onClick = onApplyBeatMaxWeight,

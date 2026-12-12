@@ -642,7 +642,7 @@ class ProgramEngine(
         if (availableEquipment.isEmpty()) return emptyList()
 
         val placeholders = availableEquipment.joinToString(",") { "?" }
-        val args = (availableEquipment + availableEquipment).toTypedArray()
+        val args = (availableEquipment.toList() + availableEquipment + availableEquipment).toTypedArray()
         val bodyRegionFilter = when (focus) {
             "upper_body" -> "e.body_region IN ('Upper Body', 'Full Body', 'Core')"
             "lower_body", "legs_day", FORMULA_B_GLUTES_HAMSTRINGS_DAY_FOCUS_KEY -> "e.body_region IN ('Lower Body', 'Full Body', 'Core')"
@@ -680,6 +680,11 @@ class ProgramEngine(
               $focusFilter
               AND COALESCE(NULLIF(trim(COALESCE(e.primary_equipment, 'Bodyweight')), ''), 'Bodyweight') IN ($placeholders)
               AND (e.secondary_equipment IS NULL OR trim(e.secondary_equipment) = '' OR e.secondary_equipment IN ($placeholders))
+              AND NOT EXISTS (
+                  SELECT 1 FROM exercise_equipment eq WHERE eq.exercise_id = e.exercise_id
+                    AND trim(eq.equipment_name) != ''
+                    AND eq.equipment_name NOT IN ($placeholders)
+              )
               AND COALESCE(p.is_hidden, 0) = 0
               AND COALESCE(p.is_banned, 0) = 0
             ORDER BY COALESCE(p.is_favorite, 0) DESC, COALESCE(p.preference_score_delta, 0) DESC, e.name ASC

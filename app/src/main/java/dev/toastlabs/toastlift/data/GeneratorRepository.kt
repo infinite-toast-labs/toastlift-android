@@ -224,7 +224,7 @@ class GeneratorRepository(
     ): List<GeneratorCatalogExercise> {
         if (availableEquipment.isEmpty()) return emptyList()
         val db = database.open()
-        val args = (availableEquipment + availableEquipment + availableEquipment).toTypedArray()
+        val args = (availableEquipment.toList() + availableEquipment + availableEquipment).toTypedArray()
         val placeholders = availableEquipment.joinToString(",") { "?" }
         val bodyRegionFilter = when (focus) {
             "upper_body" -> "e.body_region IN ('Upper Body', 'Full Body', 'Core')"

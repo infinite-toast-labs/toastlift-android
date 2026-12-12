@@ -1,0 +1,15 @@
+schemaVersion: 1
+packageName: dev.toastlabs.toastlift.zstore
+displayName: ToastLift
+summary: Offline workout generation and training history for focused lifting sessions.
+descriptionFile: description.md
+category: health
+icon: icon.png
+screenshots:
+  - file: todays-workout.jpg
+    alt: ToastLift Today screen showing a generated lifting workout and session controls
+  - file: exercise-library.jpg
+    alt: ToastLift exercise library with search, muscle filters, and favorite exercises
+release:
+  notesFile: release-1.0.24.md
+  channel: stable

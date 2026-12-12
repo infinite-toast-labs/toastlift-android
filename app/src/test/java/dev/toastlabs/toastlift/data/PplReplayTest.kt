@@ -205,6 +205,7 @@ class PplReplayTest {
                         elapsed += e.restSeconds
                     }
                     JSONObject().put("id", ex.id).put("name", ex.name).put("muscle", ex.targetMuscleGroup)
+                        .put("assisted", isCounterweight(ex.name, ex.equipment))
                         .put("equipment", ex.equipment).put("strategy", e.overloadStrategy).put("range", e.repRange)
                         .put("load", rx.recommendedWeight).put("target", target).put("actual", JSONArray(reps))
                         .put("rir", rir).put("source", rx.source.name).put("confidence", rx.confidence)
