@@ -409,7 +409,9 @@ class GeneratorRepository(
             ?: (exercise.sets * 3)
     }
 
-    private fun loadHistoricalSets(): List<HistoricalExerciseSet> {
+    internal fun loadHistoricalSets(workoutIds: List<Long>? = null): List<HistoricalExerciseSet> {
+        if (workoutIds != null && workoutIds.isEmpty()) return emptyList()
+        val selection = workoutIds?.let { "AND pw.performed_workout_id IN (${it.joinToString { "?" }})" }.orEmpty()
         val db = database.open()
         return db.rawQuery(
             """
@@ -453,10 +455,10 @@ class GeneratorRepository(
             INNER JOIN performed_exercises pe ON pe.performed_workout_id = pw.performed_workout_id
             INNER JOIN performed_sets ps ON ps.performed_exercise_id = pe.performed_exercise_id
             LEFT JOIN exercises e ON e.exercise_id = pe.exercise_id
-            WHERE ${loggedRepSignalClause()}
+            WHERE ${loggedRepSignalClause()} $selection
             ORDER BY pw.started_at_utc DESC, pe.sort_order ASC, ps.set_number ASC
             """.trimIndent(),
-            null,
+            workoutIds?.map(Long::toString)?.toTypedArray(),
         ).use { cursor ->
             data class HistoryRow(
                 val performedExerciseId: Long,

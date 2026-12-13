@@ -111,6 +111,15 @@ internal class ExerciseTemplateController(
     val enabled: Boolean
         get() = container.featureConfig.generate.run { exerciseTemplates && adHocGenerator }
 
+    suspend fun loadProgress(): ProgressHistory {
+        check(enabled)
+        return withContext(Dispatchers.IO) {
+            writes.withLock {
+                TemplateProgressReader(container.toastLiftDatabase, store, container.generatorRepository).read()
+            }
+        }
+    }
+
     fun affectedDaysFor(templateId: String): List<String> =
         context?.let { shelf.affectedDays(templateId, it.siblingDays) }.orEmpty()
 
@@ -163,7 +172,7 @@ internal class ExerciseTemplateController(
         }
     }
 
-    fun bind(state: AppUiState, requestedDay: String? = null, fallback: ((String?) -> Unit)? = null) {
+    fun bind(state: AppUiState, requestedDay: String? = null, fallback: ((String?) -> Unit)? = null, reviewDay: Boolean = false) {
         if (!enabled || state.activeSession != null) return
         val profile = state.profile ?: return
         val split = state.splitPrograms.find { it.id == profile.splitProgramId } ?: return
@@ -208,6 +217,18 @@ internal class ExerciseTemplateController(
                 fallback(next.day)
             }
             message = null
+            if (reviewDay) {
+                selectedId = null
+                chosenMode = true
+                visible = true
+                // Open only on the user's explicit editor action. Preserve any pending draft.
+                if (draft == null && !isOrphanedDayAssignment) {
+                    val item = resolvedDefault
+                    begin(TemplateDraft(item?.name ?: "Main", item?.ids.orEmpty(), item?.id,
+                        focus = next.day, baseRevision = item?.revision))
+                    return@launch
+                }
+            }
             refresh()
         }
     }

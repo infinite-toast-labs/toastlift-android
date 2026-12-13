@@ -51,6 +51,7 @@ private enum class ListDialog {
 internal fun ExerciseTemplatePanel(
     c: ExerciseTemplateController,
     state: AppUiState,
+    onProgressWorkout: (Long) -> Unit,
     onSwap: () -> Unit,
     onPick: (Long?) -> Unit,
     onDetails: (Long) -> Unit,
@@ -74,6 +75,7 @@ internal fun ExerciseTemplatePanel(
     var menu by remember(ctx) { mutableStateOf(false) }
     var todayMenu by remember(ctx) { mutableStateOf(false) }
     var dialog by remember(ctx) { mutableStateOf<ListDialog?>(null) }
+    var progress by remember(ctx) { mutableStateOf<ProgressEntry?>(null) }
     var target by remember(ctx) { mutableStateOf<ExerciseTemplate?>(null) }
     var targetIsArchived by remember(ctx) { mutableStateOf(false) }
     val generated = state.generatedWorkout?.takeIf {
@@ -139,6 +141,7 @@ internal fun ExerciseTemplatePanel(
                 }
                 if (generated != null) TextButton(onClick = { copyGenerated() }) { Text("Use current workout") }
                 if (state.history.isNotEmpty()) TextButton(onClick = { dialog = ListDialog.History }) { Text("Choose from history") }
+                TextButton(onClick = { progress = ProgressEntry(null, null) }) { Text("Progress") }
                 if (c.shelf.archived.isNotEmpty()) {
                     TextButton(onClick = { dialog = ListDialog.Manage }) {
                         Text("View archived templates (${c.shelf.archived.size})")
@@ -206,6 +209,9 @@ internal fun ExerciseTemplatePanel(
                             fun close(action: () -> Unit) { menu = false; action() }
                             DropdownMenuItem({ Text("Edit today's workout") }, { close { edit(current, true) } })
                             DropdownMenuItem({ Text("Edit or rename template") }, { close { edit(current) } })
+                            DropdownMenuItem({ Text("View progress") }, {
+                                close { progress = ProgressEntry(ProgressKey(ctx.scope, current.id), ctx.day) }
+                            })
                             if (ctx.hasMultipleDays) {
                                 DropdownMenuItem({ Text("Day settings") }, { close { dialog = ListDialog.DaySettings } })
                             }
@@ -306,6 +312,20 @@ internal fun ExerciseTemplatePanel(
         }
     }
 
+    @Composable
+    fun ProgressOverlay() {
+        progress?.let { entry ->
+            TemplateProgressDialog(c, ctx, state, entry, onProgressWorkout,
+                onEditor = { day ->
+                    progress = null
+                    dialog = null
+                    c.bind(state, requestedDay = day, reviewDay = true)
+                },
+                onClose = { progress = null },
+            )
+        }
+    }
+    if (dialog == null) ProgressOverlay()
     val active = dialog ?: return
     when (active) {
         ListDialog.DaySettings -> DaySettingsDialog(c = c, ctx = ctx, onDismiss = { dialog = null })
@@ -313,6 +333,7 @@ internal fun ExerciseTemplatePanel(
             c = c,
             ctx = ctx,
             onDismiss = { dialog = null },
+            onProgress = { item -> progress = ProgressEntry(ProgressKey(ctx.scope, item.id), null) },
             onOpenRevisions = { item, archived ->
                 target = item
                 targetIsArchived = archived
@@ -402,6 +423,7 @@ internal fun ExerciseTemplatePanel(
             dismissButton = { TextButton(onClick = { dialog = null }) { Text("Cancel") } },
         )
     }
+    ProgressOverlay()
 }
 
 @Composable

@@ -11,5 +11,5 @@ screenshots:
   - file: exercise-library.jpg
     alt: ToastLift exercise library with search, muscle filters, and favorite exercises
 release:
-  notesFile: release-1.0.26.md
+  notesFile: release-1.0.27.md
   channel: stable

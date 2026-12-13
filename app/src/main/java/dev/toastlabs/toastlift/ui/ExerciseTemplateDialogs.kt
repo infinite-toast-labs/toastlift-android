@@ -156,6 +156,7 @@ internal fun ManageTemplatesDialog(
     c: ExerciseTemplateController,
     ctx: TemplateContext,
     onDismiss: () -> Unit,
+    onProgress: (ExerciseTemplate) -> Unit,
     onOpenRevisions: (ExerciseTemplate, Boolean) -> Unit,
     onOpenArchive: (ExerciseTemplate) -> Unit,
     onOpenUnarchive: (ExerciseTemplate) -> Unit,
@@ -219,6 +220,7 @@ internal fun ManageTemplatesDialog(
                                         if (ctx.hasMultipleDays && !isAssignedHere) {
                                             TextButton(onClick = { pendingDayAssign = item }) { Text("Set default for this day") }
                                         }
+                                        TextButton(onClick = { onProgress(item) }) { Text("Progress") }
                                         TextButton(onClick = { onOpenRevisions(item, false) }) { Text("Revision history") }
                                         TextButton(onClick = { onOpenArchive(item) }) { Text("Archive") }
                                         TextButton(onClick = { onOpenDelete(item, false) }) { Text("Delete") }
@@ -244,6 +246,7 @@ internal fun ManageTemplatesDialog(
                                     )
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                         TextButton(onClick = { onOpenUnarchive(item) }) { Text("Unarchive") }
+                                        TextButton(onClick = { onProgress(item) }) { Text("Progress") }
                                         TextButton(onClick = { onOpenRevisions(item, true) }) { Text("Revision history") }
                                         TextButton(onClick = { onOpenDelete(item, true) }) { Text("Delete") }
                                     }

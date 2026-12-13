@@ -59,6 +59,8 @@ help:
 	@echo "  make build-zstore                 - Build the unsigned, production-surface Zstore APK"
 	@echo "  make verify-zstore-candidate      - Build and verify the secret-free Zstore candidate"
 	@echo "  make ship-apk                     - Prepare a verified unsigned APK and provenance on clean, pushed main"
+	@echo "  make zstore-draft                 - Verify, sign and publish a private draft on the operator host"
+	@echo "  make zstore-canary / zstore-stable - Promote this build and verify its live catalog digest"
 	@echo "  make build-prod                   - Build release APK; signs it when TOASTLIFT_PLAY_UPLOAD_* values are configured"
 	@echo "  make bundle-prod                  - Build Play Store Android App Bundle"
 	@echo "  make verify-release-no-internet   - Fail if the Play release manifest declares INTERNET"
@@ -557,3 +559,11 @@ ship-apk:
 .PHONY: verify-templates
 verify-templates: check-version
 	$(GRADLE) --no-watch-fs :app:testDebugUnitTest :app:compileDebugAndroidTestKotlin :app:lintDebug :app:testZstoreUnitTest :app:lintZstore
+
+.PHONY: zstore-draft
+zstore-draft: ship-apk
+	scripts/publish_zstore.sh draft
+
+.PHONY: zstore-canary zstore-stable
+zstore-canary zstore-stable:
+	scripts/publish_zstore.sh $(@:zstore-%=%)

@@ -1118,7 +1118,7 @@ internal class ExerciseTemplateStore(private val database: ToastLiftDatabase) {
         }
     }
 
-    private fun loadWorkUnitsForExerciseIds(
+    internal fun loadWorkUnitsForExerciseIds(
         db: SQLiteDatabase,
         exerciseIds: List<Long>,
     ): Map<Long, List<WorkUnitDefinition>> {
