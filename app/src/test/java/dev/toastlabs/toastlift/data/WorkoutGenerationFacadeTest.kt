@@ -1019,6 +1019,47 @@ class WorkoutGenerationFacadeTest {
         assertEquals(0, exercise.restSeconds)
     }
 
+    @Test
+    fun templateDayDivergencePreservesDistinctListsAndIntensityTargetsAcrossIntensitySplits() {
+        val heavyIds = listOf(2L, 3L, 4L)
+        val volumeIds = listOf(5L, 6L, 1L)
+        val formulaAHeavy = facade.generate(
+            templateRequest(heavyIds).copy(
+                splitProgramName = FORMULA_A_SPLIT_PROGRAM_NAME,
+                focus = "push_day",
+                intensityIntent = intensityPrescriptionIntentForFocusKey(FORMULA_A_UPPER_PUSH_STRENGTH_FOCUS_KEY),
+            ),
+        )
+        val formulaAHighReps = facade.generate(
+            templateRequest(volumeIds).copy(
+                splitProgramName = FORMULA_A_SPLIT_PROGRAM_NAME,
+                focus = "push_day",
+                intensityIntent = intensityPrescriptionIntentForFocusKey(FORMULA_A_UPPER_PUSH_HIGH_REPS_FOCUS_KEY),
+            ),
+        )
+        assertEquals(heavyIds, formulaAHeavy.exercises.map { it.exerciseId })
+        assertEquals(volumeIds, formulaAHighReps.exercises.map { it.exerciseId })
+        assertTrue(repRangeStart(formulaAHeavy.exercises.first().repRange) < repRangeStart(formulaAHighReps.exercises.first().repRange))
+
+        val formulaBHeavy = facade.generate(
+            templateRequest(heavyIds).copy(
+                splitProgramName = FORMULA_B_SPLIT_PROGRAM_NAME,
+                focus = FORMULA_B_UPPER_CHEST_DAY_FOCUS_KEY,
+                intensityIntent = intensityPrescriptionIntentForFocusKey(FORMULA_B_UPPER_CHEST_STRENGTH_FOCUS_KEY),
+            ),
+        )
+        val formulaBHighReps = facade.generate(
+            templateRequest(volumeIds).copy(
+                splitProgramName = FORMULA_B_SPLIT_PROGRAM_NAME,
+                focus = FORMULA_B_UPPER_CHEST_DAY_FOCUS_KEY,
+                intensityIntent = intensityPrescriptionIntentForFocusKey(FORMULA_B_UPPER_CHEST_HIGH_REPS_FOCUS_KEY),
+            ),
+        )
+        assertEquals(heavyIds, formulaBHeavy.exercises.map { it.exerciseId })
+        assertEquals(volumeIds, formulaBHighReps.exercises.map { it.exerciseId })
+        assertTrue(repRangeStart(formulaBHeavy.exercises.first().repRange) < repRangeStart(formulaBHighReps.exercises.first().repRange))
+    }
+
     private fun profile(
         goal: String = "General Fitness",
         durationMinutes: Int = 45,

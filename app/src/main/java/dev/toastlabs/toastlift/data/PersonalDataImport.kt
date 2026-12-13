@@ -46,6 +46,7 @@ class PersonalDataImporter(
             importCompletedWorkouts(db, personal.array("completed_workouts"))
             importSession(db, personal.optJSONObject("active_workout"), "active")
             importSession(db, personal.optJSONObject("abandoned_workout"), "abandoned")
+            ExerciseTemplateStore.seedMigratedRevisions(db)
             importPrograms(db, personal.array("programs"))
             importSimpleRows(db, "earned_bounty_cards", personal.array("earned_bounty_cards"), listOf("card_id", "bounty_id", "bounty_type", "title", "family", "rarity", "resolution_scope", "earned_at_utc", "session_started_at_utc", "workout_id", "exercise_id", "exercise_name", "proof_line", "flavor_text", "art_seed", "source_set_number"))
             db.setTransactionSuccessful()

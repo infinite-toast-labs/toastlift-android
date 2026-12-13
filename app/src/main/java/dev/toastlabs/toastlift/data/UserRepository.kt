@@ -7,7 +7,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
 
-internal const val PERSONAL_DATA_EXPORT_SCHEMA_VERSION = 9
+internal const val PERSONAL_DATA_EXPORT_SCHEMA_VERSION = 10
 internal const val PERSONAL_DATA_EXPORT_KIND = "full_personal_data_backup"
 
 class UserRepository(private val database: ToastLiftDatabase) {

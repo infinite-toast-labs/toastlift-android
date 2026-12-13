@@ -7,6 +7,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -176,36 +177,144 @@ class PersonalDataAliasRoundTripTest {
     }
 
     @Test
-    fun templateBackupPreservesLocationDefaultsDraftsAndSessionRevision() {
+    fun templateBackupPreservesLocationDefaultsDraftsArchivedRevisionsAndSnapshots() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = newDatabase(context, "template-source")
         val user = UserRepository(db)
+        val catalog = CatalogRepository(db)
+        val customSource = CustomExerciseRepository(context = context, database = db, catalogRepository = catalog, userRepository = user)
         user.saveProfile(OnboardingDraft(), activeLocationModeId = 1)
-        val id = firstBundledExerciseId(db)
+        val bundledId = firstBundledExerciseId(db)
+        val customExercise = customSource.saveCustomExercise(
+            customSource.newDraft("Template Custom Press").copy(
+                bodyRegion = "Upper Body",
+                targetMuscleGroup = "Chest",
+                primaryEquipment = "Dumbbell",
+            ),
+        )
         val home = TemplateScope(1, 1, "upper_body")
         val gym = home.copy(location = 2)
         val source = ExerciseTemplateStore(db)
-        val (saved, item) = TemplateShelf().save(TemplateDraft("Home", listOf(id)))
-        val gymDraft = TemplateShelf(draft = TemplateDraft("Gym", listOf(id)))
-        source.save(home, saved)
+        val (s1, main) = TemplateShelf().save(
+            TemplateDraft("Home Main", listOf(bundledId, customExercise.id), focus = "upper_body"),
+            nowUtc = "2026-01-01T10:00:00Z",
+        )
+        val (s2, mainRev2) = s1.save(
+            TemplateDraft("Home Main", listOf(customExercise.id, bundledId), editing = main.id, focus = "upper_body"),
+            nowUtc = "2026-01-02T10:00:00Z",
+        )
+        val (s3, day2List) = s2.save(
+            TemplateDraft("Upper 2", listOf(bundledId), focus = "upper_body_2", assignToDay = "upper_body_2"),
+            nowUtc = "2026-01-03T10:00:00Z",
+        )
+        val (s4, toArchive) = s3.save(
+            TemplateDraft("Old Routine", listOf(customExercise.id), focus = "upper_body"),
+            nowUtc = "2026-01-04T10:00:00Z",
+        )
+        val savedHome = s4
+            .archive(toArchive.id, nowUtc = "2026-01-05T10:00:00Z")
+            .putDraft(TemplateDraft("Home Main", listOf(bundledId), editing = mainRev2.id, today = true, focus = "upper_body", baseRevision = 2))
+            .putDraft(TemplateDraft("Upper 2 Edit", listOf(bundledId, customExercise.id), editing = day2List.id, today = false, focus = "upper_body_2"))
+            .putDraft(TemplateDraft("New Idea", listOf(customExercise.id), editing = null, today = false, focus = "upper_body_2"))
+        val gymDraft = TemplateShelf().putDraft(TemplateDraft("Gym", listOf(bundledId), focus = "upper_body"))
+
+        source.save(home, savedHome)
         source.save(gym, gymDraft)
         source.preferTemplates(true)
+
+        val snapshot = TemplateSessionSnapshot(
+            id = mainRev2.id,
+            revision = mainRev2.revision,
+            name = mainRev2.name,
+            ids = mainRev2.ids,
+            scope = home.key,
+            focus = "upper_body_2",
+            startedIds = mainRev2.ids,
+            loadUnit = "imperial",
+        )
         val session = ActiveSession(
             title = "Template", origin = "exercise_template", locationModeId = 1,
             startedAtUtc = "2026-01-10T10:00:00Z", focusKey = "upper_body_2", exercises = emptyList(),
         )
-        WorkoutRepository(db, CatalogRepository(db)).saveActiveSession(session, null, item.json())
-        val backup = user.exportPersonalDataJson()
+        WorkoutRepository(db, catalog).saveActiveSession(session, null, snapshot.json())
+
+        val backup = user.exportPersonalDataJson(customExercises = customSource.exportCustomExercisesJson())
+        assertEquals(PERSONAL_DATA_EXPORT_SCHEMA_VERSION, JSONObject(backup.contents).getInt("schema_version"))
+
         val target = newDatabase(context, "template-destination")
         val targetUser = UserRepository(target)
-        val custom = CustomExerciseRepository(context = context, database = target,
+        val targetCustom = CustomExerciseRepository(context = context, database = target,
             catalogRepository = CatalogRepository(target), userRepository = targetUser)
-        PersonalDataImporter(target, custom).import(backup.contents)
+        PersonalDataImporter(target, targetCustom).import(backup.contents)
+
         val restored = ExerciseTemplateStore(target)
-        assertEquals(saved, restored.load(home))
+        assertEquals(savedHome, restored.load(home))
         assertEquals(gymDraft, restored.load(gym))
         assertTrue(restored.preferTemplates())
-        assertEquals(item, ExerciseTemplate.read(ExerciseTemplateStore.export(target.open()).getJSONObject("session/${session.startedAtUtc}")))
+        assertEquals(
+            snapshot,
+            TemplateSessionSnapshot.read(ExerciseTemplateStore.export(target.open()).getJSONObject("session/${session.startedAtUtc}")),
+        )
+
+        // Verify v9 backup migration (legacy single draft + template without revisions + trustworthy snapshot).
+        val v9Backup = JSONObject(backup.contents).apply {
+            put("schema_version", 9)
+            val personal = getJSONObject("personal_data")
+            val legacyTemplates = JSONObject()
+                .put("settings", JSONObject().put("prefer", true))
+                .put(
+                    home.key,
+                    JSONObject()
+                        .put("lists", org.json.JSONArray().put(
+                            JSONObject()
+                                .put("id", mainRev2.id)
+                                .put("revision", 2)
+                                .put("name", mainRev2.name)
+                                .put("ids", org.json.JSONArray(mainRev2.ids)),
+                        ))
+                        .put(
+                            "draft",
+                            JSONObject()
+                                .put("name", mainRev2.name)
+                                .put("ids", org.json.JSONArray(listOf(bundledId)))
+                                .put("editing", mainRev2.id)
+                                .put("today", true)
+                                .put("focus", "upper_body"),
+                        ),
+                )
+                .put(
+                    "session/${session.startedAtUtc}",
+                    JSONObject()
+                        .put("id", mainRev2.id)
+                        .put("revision", 1)
+                        .put("name", "Home Main v1")
+                        .put("ids", org.json.JSONArray(listOf(bundledId)))
+                        .put("scope", home.key)
+                        .put("focus", "upper_body_2")
+                        .put("startedIds", org.json.JSONArray(listOf(bundledId))),
+                )
+            personal.put("exercise_templates", legacyTemplates)
+        }
+        PersonalDataImporter(target, targetCustom).import(v9Backup.toString())
+        val migratedHome = restored.load(home)
+        assertEquals(1, migratedHome.todayDrafts.size)
+        assertEquals(listOf(bundledId), migratedHome.todayDrafts["upper_body"]?.ids)
+        val migratedItem = migratedHome.lists.single()
+        assertEquals(2, migratedItem.revisions.size)
+        assertNull(migratedItem.revisions.first { it.revision == 1 }.savedAtUtc)
+        assertEquals(session.startedAtUtc, migratedItem.revisions.first { it.revision == 1 }.observedAtUtc)
+
+        // Verify older backup without exercise_templates restores cleanly.
+        val v8Backup = JSONObject(backup.contents).apply {
+            put("schema_version", 8)
+            getJSONObject("personal_data").remove("exercise_templates")
+        }
+        PersonalDataImporter(target, targetCustom).import(v8Backup.toString())
+        assertTrue(restored.load(home).lists.isEmpty())
+        assertFalse(restored.preferTemplates())
+
+        // Verify delete-all wipes template store.
+        source.preferTemplates(true)
         targetUser.deleteAllPersonalData()
         assertEquals(0, ExerciseTemplateStore.export(target.open()).length())
     }

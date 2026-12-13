@@ -36,6 +36,19 @@ class FeatureConfigTest {
     }
 
     @Test
+    fun debugAsset_enablesExerciseTemplatesAndOverrideCanDisableIt() {
+        val debug = FeatureConfigLoader.fromJson(
+            File("src/debug/assets/feature-config.debug.json").readText(),
+            productionDefaults = false,
+        )
+        assertTrue(debug.generate.exerciseTemplates)
+        assertTrue(debug.generate.adHocGenerator)
+        val disabled = debug.applyOverrides(mapOf(FeatureFlagKey.GENERATE_EXERCISE_TEMPLATES to false))
+        assertFalse(disabled.generate.exerciseTemplates)
+        assertTrue(disabled.generate.adHocGenerator)
+    }
+
+    @Test
     fun productionConfig_keepsCoreSignalsAndDisablesAiAndPlans() {
         val config = FeatureConfigLoader.fromJson(
             json = """
