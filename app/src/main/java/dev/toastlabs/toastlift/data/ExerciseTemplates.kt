@@ -1,6 +1,9 @@
 package dev.toastlabs.toastlift.data
 
 import android.database.sqlite.SQLiteDatabase
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
@@ -804,6 +807,12 @@ internal fun seedTemplateRevisionsFromSnapshots(
 }
 
 internal class ExerciseTemplateStore(private val database: ToastLiftDatabase) {
+    private val _externalChanges = MutableSharedFlow<TemplateScope>(extraBufferCapacity = 16)
+    val externalChanges: SharedFlow<TemplateScope> = _externalChanges.asSharedFlow()
+
+    fun notifyExternalChange(scope: TemplateScope) {
+        _externalChanges.tryEmit(scope)
+    }
     private fun read(db: SQLiteDatabase, key: String): JSONObject? = db.rawQuery(
         "SELECT payload FROM exercise_template_data WHERE entry_key = ?", arrayOf(key),
     ).use { if (it.moveToFirst()) JSONObject(it.getString(0)) else null }
