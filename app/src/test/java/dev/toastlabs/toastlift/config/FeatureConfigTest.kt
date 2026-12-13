@@ -11,6 +11,7 @@ class FeatureConfigTest {
         val config = FeatureConfigLoader.fromJson(
             File("src/zstore/assets/feature-config.zstore.json").readText(), productionDefaults = true,
         )
+        assertTrue(config.generate.exerciseTemplates)
         assertTrue(config.aiEnabled)
         assertTrue(config.library.aiSearch)
         assertTrue(config.generate.aiSearch)
@@ -31,6 +32,7 @@ class FeatureConfigTest {
         assertTrue(config.generate.manualBuilder)
         assertFalse(config.global.workoutTemplates)
         assertFalse(config.generate.savedTemplates)
+        assertFalse(config.generate.exerciseTemplates)
     }
 
     @Test

@@ -20,6 +20,7 @@ class AppContainer(
         databaseFileOverride = dataEnvironment.databaseFile,
     )
 
+    internal val exerciseTemplates = ExerciseTemplateStore(toastLiftDatabase)
     val catalogRepository = CatalogRepository(toastLiftDatabase)
     internal val exerciseDescriptionService = ExerciseDescriptionService(catalogRepository)
     val userRepository = UserRepository(toastLiftDatabase)

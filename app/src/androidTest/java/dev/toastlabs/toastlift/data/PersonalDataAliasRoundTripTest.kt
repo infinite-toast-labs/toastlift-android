@@ -175,6 +175,41 @@ class PersonalDataAliasRoundTripTest {
         }
     }
 
+    @Test
+    fun templateBackupPreservesLocationDefaultsDraftsAndSessionRevision() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = newDatabase(context, "template-source")
+        val user = UserRepository(db)
+        user.saveProfile(OnboardingDraft(), activeLocationModeId = 1)
+        val id = firstBundledExerciseId(db)
+        val home = TemplateScope(1, 1, "upper_body")
+        val gym = home.copy(location = 2)
+        val source = ExerciseTemplateStore(db)
+        val (saved, item) = TemplateShelf().save(TemplateDraft("Home", listOf(id)))
+        val gymDraft = TemplateShelf(draft = TemplateDraft("Gym", listOf(id)))
+        source.save(home, saved)
+        source.save(gym, gymDraft)
+        source.preferTemplates(true)
+        val session = ActiveSession(
+            title = "Template", origin = "exercise_template", locationModeId = 1,
+            startedAtUtc = "2026-01-10T10:00:00Z", focusKey = "upper_body_2", exercises = emptyList(),
+        )
+        WorkoutRepository(db, CatalogRepository(db)).saveActiveSession(session, null, item.json())
+        val backup = user.exportPersonalDataJson()
+        val target = newDatabase(context, "template-destination")
+        val targetUser = UserRepository(target)
+        val custom = CustomExerciseRepository(context = context, database = target,
+            catalogRepository = CatalogRepository(target), userRepository = targetUser)
+        PersonalDataImporter(target, custom).import(backup.contents)
+        val restored = ExerciseTemplateStore(target)
+        assertEquals(saved, restored.load(home))
+        assertEquals(gymDraft, restored.load(gym))
+        assertTrue(restored.preferTemplates())
+        assertEquals(item, ExerciseTemplate.read(ExerciseTemplateStore.export(target.open()).getJSONObject("session/${session.startedAtUtc}")))
+        targetUser.deleteAllPersonalData()
+        assertEquals(0, ExerciseTemplateStore.export(target.open()).length())
+    }
+
     private fun newDatabase(context: Context, label: String): ToastLiftDatabase {
         val file = File(context.cacheDir, "$label-${UUID.randomUUID()}.db")
         databaseFiles += file

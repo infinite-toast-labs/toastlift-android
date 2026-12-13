@@ -41,6 +41,7 @@ class PersonalDataImporter(
             importSimpleRows(db, "exercise_user_video_links", personal.array("exercise_user_video_links"), listOf("user_video_link_id", "exercise_id", "label", "url", "created_at_utc", "updated_at_utc"))
             importUserConfirmedExerciseAliases(db, personal.array("user_confirmed_exercise_aliases"))
             importTemplates(db, personal.array("workout_templates"))
+            ExerciseTemplateStore.restore(db, personal.optJSONObject("exercise_templates"))
             importFeedback(db, personal.array("workout_feedback_signals"))
             importCompletedWorkouts(db, personal.array("completed_workouts"))
             importSession(db, personal.optJSONObject("active_workout"), "active")

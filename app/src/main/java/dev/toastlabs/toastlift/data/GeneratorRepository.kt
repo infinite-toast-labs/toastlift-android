@@ -18,7 +18,9 @@ class GeneratorRepository(
         variationSeed: Long = System.currentTimeMillis(),
         requestedFocus: String? = null,
         programContext: ProgramSessionContext? = null,
+        templateIds: List<Long>? = null,
     ): WorkoutPlan {
+        if (templateIds != null) require(templateIds.isNotEmpty() && templateIds.distinct() == templateIds)
         val locationModeId = profile.activeLocationModeId
         val locationName = locationModes.firstOrNull { it.id == locationModeId }?.displayName ?: "Ready"
         val availableEquipment = resolveAvailableEquipmentForGeneration(
@@ -49,6 +51,7 @@ class GeneratorRepository(
         )
         val filteredCandidates = queryCandidateExercises(
             focus = normalizedFocus,
+            templateIds = templateIds,
             availableEquipment = availableEquipment,
             gymEquipmentBiasPlan = gymEquipmentBiasPlan,
         )
@@ -69,9 +72,11 @@ class GeneratorRepository(
                 variationSeed = variationSeed,
                 nowUtc = Instant.now(),
                 programContext = programContext,
+                templateIds = templateIds,
             ),
         )
 
+        if (templateIds != null) check(generated.exercises.map { it.exerciseId } == templateIds)
         if (generated.exercises.isEmpty()) {
             val fallbackPool = if (filteredCandidates.isNotEmpty()) {
                 filteredCandidates
@@ -191,7 +196,11 @@ class GeneratorRepository(
         }
     }
 
-    private fun normalizeFocus(focus: String): String {
+    internal fun scheduledFocus(profile: UserProfile, split: TrainingSplitProgram): String =
+        if (split.name == "Adaptive") generationFacade.resolveAdaptiveFocus(profile, loadHistoricalSets(), Instant.now())
+        else determineFocus(split, profile.goal, null)
+
+    internal fun normalizeFocus(focus: String): String {
         return when (focus) {
             "upper_body_2" -> "upper_body"
             "lower_body_2" -> "lower_body"
@@ -221,10 +230,11 @@ class GeneratorRepository(
         focus: String,
         availableEquipment: Set<String>,
         gymEquipmentBiasPlan: GymEquipmentBiasPlan?,
+        templateIds: List<Long>? = null,
     ): List<GeneratorCatalogExercise> {
         if (availableEquipment.isEmpty()) return emptyList()
         val db = database.open()
-        val args = (availableEquipment.toList() + availableEquipment + availableEquipment).toTypedArray()
+        val args = (templateIds.orEmpty().map { it.toString() } + availableEquipment.toList() + availableEquipment + availableEquipment).toTypedArray()
         val placeholders = availableEquipment.joinToString(",") { "?" }
         val bodyRegionFilter = when (focus) {
             "upper_body" -> "e.body_region IN ('Upper Body', 'Full Body', 'Core')"
@@ -294,8 +304,7 @@ class GeneratorRepository(
                 )
             FROM exercises e
             LEFT JOIN exercise_preferences p ON p.exercise_id = e.exercise_id
-            WHERE $bodyRegionFilter
-              $focusFilter
+            WHERE ${if (templateIds == null) "$bodyRegionFilter $focusFilter" else "e.exercise_id IN (${templateIds.joinToString(",") { "?" }})"}
               AND COALESCE(NULLIF(trim(COALESCE(e.primary_equipment, 'Bodyweight')), ''), 'Bodyweight') IN ($placeholders)
               AND (
                     e.secondary_equipment IS NULL
@@ -340,6 +349,7 @@ class GeneratorRepository(
                     )
                 }
             }
+            if (templateIds != null) return@use candidates.withCatalogWorkUnits()
             limitCandidatesForSelectionWindow(
                 candidates = candidates,
                 biasPlan = gymEquipmentBiasPlan,

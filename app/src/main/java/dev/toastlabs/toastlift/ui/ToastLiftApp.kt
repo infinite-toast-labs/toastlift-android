@@ -334,6 +334,7 @@ import dev.toastlabs.toastlift.data.WorkoutMuscleInsight
 import dev.toastlabs.toastlift.data.customExerciseAiModelOptionForId
 import dev.toastlabs.toastlift.data.customExerciseAiModelOptions
 import dev.toastlabs.toastlift.data.formatCustomExerciseGenerationReportForClipboard
+import dev.toastlabs.toastlift.data.TemplateDraft
 import dev.toastlabs.toastlift.data.generatedWorkoutFocusDisplayName
 import dev.toastlabs.toastlift.data.isValidWorkoutDurationMinutes
 import dev.toastlabs.toastlift.data.intensityPrescriptionIntentForFocusKey
@@ -1430,6 +1431,8 @@ fun ToastLiftApp(
                                         if (isGenerateFullscreenFlow) {
                                             BackHandler { isGenerateFullscreenFlow = false }
                                             GenerateScreen(
+                                                templates = viewModel.exerciseTemplates,
+                                                generateForDay = viewModel::generateForDay,
                                                 state = state,
                                                 features = featureConfig,
                                                 onGenerate = viewModel::generateWorkout,
@@ -1560,6 +1563,8 @@ fun ToastLiftApp(
 
                                     MainTab.Generate -> {
                                         GenerateScreen(
+                                            templates = viewModel.exerciseTemplates,
+                                            generateForDay = viewModel::generateForDay,
                                             state = state,
                                             features = featureConfig,
                                             onGenerate = viewModel::generateWorkout,
@@ -4768,6 +4773,8 @@ private fun TodayTemplatesListScreen(
 
 @Composable
 private fun GenerateScreen(
+    templates: ExerciseTemplateController,
+    generateForDay: (String?) -> Unit,
     state: AppUiState,
     features: AppFeatureConfig,
     onGenerate: () -> Unit,
@@ -4817,7 +4824,8 @@ private fun GenerateScreen(
     debugSurfaceOverride: String? = null,
 ) {
     val generateVisibility = remember(features) { resolveGenerateFeatureVisibility(features) }
-    if (generateVisibility.useMinimalLayout) {
+    val useTemplates = features.generate.exerciseTemplates && generateVisibility.adHocGenerator
+    if (generateVisibility.useMinimalLayout && !useTemplates) {
         MinimalGenerateScreen(
             state = state,
             showAdHocGenerator = generateVisibility.adHocGenerator,
@@ -4835,6 +4843,13 @@ private fun GenerateScreen(
     var showGeneratedSaveDialog by remember { mutableStateOf(false) }
     val activeProfile = state.profile
     val generated = state.generatedWorkout
+    val inTemplate = useTemplates && templates.visible
+    var templatePicker by remember { mutableStateOf(false) }
+    var substitute by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(useTemplates, activeProfile, generated, state.equipmentByLocation,
+        state.history, state.activeSession?.startedAtUtc, templates.epoch, state.recommendationBiasByExerciseId) {
+        if (useTemplates) templates.bind(state, fallback = generateForDay) else templates.resetIfNeeded()
+    }
     val coveredTargets = generated?.exercises?.map { it.targetMuscleGroup }?.distinct().orEmpty()
     val projectedMuscleInsights = state.projectedMuscleInsights
     val projectedMovementInsights = state.projectedMovementInsights
@@ -4864,13 +4879,21 @@ private fun GenerateScreen(
         }
     }
 
-    if (showGeneratedAddScreen && generateVisibility.workoutEditing) {
+    if ((showGeneratedAddScreen && generateVisibility.workoutEditing) || (templatePicker && inTemplate)) {
         AddExercisesFlowScreen(
             state = state,
-            onDismiss = { showGeneratedAddScreen = false },
+            onDismiss = { showGeneratedAddScreen = false; templatePicker = false },
             onConfirmAdd = { selected ->
                 showGeneratedAddScreen = false
-                onAddExercisesToGeneratedWorkout(selected)
+                if (templatePicker && inTemplate) {
+                    templatePicker = false
+                    val replacement = substitute
+                    val additions = selected.map { it.id }.distinct()
+                    if (replacement == null) templates.change(templates.ids + additions)
+                    else if (additions.size == 1 && additions.first() !in templates.ids) {
+                        templates.change(templates.ids.map { if (it == replacement) additions.first() else it })
+                    } else templates.showError("Choose one exercise that isn't already in this list.")
+                } else onAddExercisesToGeneratedWorkout(selected)
             },
             onQueryChange = onLibraryQueryChange,
             onToggleSearch = onToggleLibrarySearch,
@@ -4955,7 +4978,21 @@ private fun GenerateScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        if (generateVisibility.adHocGenerator) {
+        if (useTemplates) {
+            TemplateModeSelector(templates) { day ->
+                if (day != null && generated?.focusKey != day) generateForDay(day)
+            }
+        }
+        if (inTemplate) {
+            ExerciseTemplatePanel(
+                templates, state,
+                onSwap = { showSwapSheet = true },
+                onPick = { id -> substitute = id; templatePicker = true },
+                onDetails = onShowExerciseDetail,
+                onHistory = onOpenExerciseHistory,
+            )
+        }
+        if (!inTemplate && generateVisibility.adHocGenerator) {
             RichHeroCard(
                 eyebrow = "Smart Generator",
                 title = activeProfile?.let { state.splitPrograms.firstOrNull { split -> split.id == it.splitProgramId }?.name ?: "Adaptive" } ?: "Adaptive",
@@ -4992,7 +5029,12 @@ private fun GenerateScreen(
             }
         }
 
-        if (generateVisibility.adHocGenerator) state.generatedWorkout?.let { workout ->
+        if (!inTemplate && generateVisibility.adHocGenerator) state.generatedWorkout?.let { workout ->
+            if (useTemplates && templates.context != null && workout.exercises.isNotEmpty()) {
+                TextButton(onClick = {
+                    templates.begin(TemplateDraft("Main", workout.exercises.map { it.exerciseId }.distinct()))
+                }) { Text("Use these exercises as a template") }
+            }
             GeneratedWorkoutCard(
                 workout = workout,
                 recommendationBiasByExerciseId = state.recommendationBiasByExerciseId,
@@ -5061,7 +5103,7 @@ private fun GenerateScreen(
             }
         }
 
-        if (generateVisibility.manualBuilder) {
+        if (!inTemplate && generateVisibility.manualBuilder) {
             CompactSectionCard(
                 title = builderCardTitle,
                 subtitle = builderCardSubtitle,
@@ -5132,14 +5174,14 @@ private fun GenerateScreen(
         )
     }
 
-    if (showSwapSheet && generateVisibility.workoutEditing && generated != null) {
+    if (showSwapSheet && ((generateVisibility.workoutEditing && generated != null) || inTemplate)) {
         SwapWorkoutSheet(
             splitName = splitName,
-            currentFocus = generated.focusKey,
+            currentFocus = if (inTemplate) templates.context?.day else generated?.focusKey,
             onDismiss = { showSwapSheet = false },
             onSelectFocus = { focus ->
                 showSwapSheet = false
-                onSwapGenerated(focus)
+                if (inTemplate) templates.bind(state, focus) else onSwapGenerated(focus)
             },
         )
     }
@@ -10742,6 +10784,7 @@ private fun ProfileScreen(
     if (showDeveloperSettingsScreen) {
         BackHandler { showDeveloperSettingsScreen = false }
         DeveloperSettingsScreen(
+            templates = viewModel.exerciseTemplates,
             features = features,
             defaultFeatures = viewModel.defaultFeatureConfig,
             overrides = viewModel.featureFlagOverrides,
@@ -10808,6 +10851,7 @@ private fun ProfileScreen(
 
 @Composable
 private fun DeveloperSettingsScreen(
+    templates: ExerciseTemplateController,
     features: AppFeatureConfig,
     defaultFeatures: AppFeatureConfig,
     overrides: Map<FeatureFlagKey, Boolean>,
@@ -10822,6 +10866,20 @@ private fun DeveloperSettingsScreen(
             contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 132.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (features.generate.exerciseTemplates && features.generate.adHocGenerator) {
+                item(key = "template-preference") {
+                    LaunchedEffect(templates) { templates.loadPreference() }
+                    CompactSectionCard(
+                        title = "Default exercise selection",
+                        subtitle = "Use the default for this workout and location when available. Otherwise generate a workout.",
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Prefer Templates", Modifier.weight(1f))
+                            Switch(checked = templates.prefer, onCheckedChange = templates::changePreference)
+                        }
+                    }
+                }
+            }
             item(key = "dev-flags-summary") {
                 CompactSectionCard(
                     title = "Feature Flags",
