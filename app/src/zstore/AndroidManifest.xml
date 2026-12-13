@@ -12,4 +12,13 @@
     <uses-permission
         android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE"
         tools:node="remove" />
+
+    <application>
+        <!-- On-demand zero-battery ADB template API; enforces Process.SHELL_UID at runtime. -->
+        <provider
+            android:name="dev.toastlabs.toastlift.data.TemplateApiProvider"
+            android:authorities="${applicationId}.template_api"
+            android:exported="true"
+            tools:ignore="ExportedContentProvider" />
+    </application>
 </manifest>

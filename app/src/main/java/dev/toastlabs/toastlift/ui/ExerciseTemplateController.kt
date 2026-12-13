@@ -90,6 +90,25 @@ internal class ExerciseTemplateController(
     var completedWorkoutHasTemplateSource by mutableStateOf(false)
         private set
 
+    init {
+        scope.launch {
+            store.externalChanges.collect { changedScope ->
+                val current = context ?: return@collect
+                if (current.scope != changedScope) return@collect
+                val gen = bindGeneration
+                val reloaded = withContext(Dispatchers.IO) {
+                    writes.withLock { store.load(changedScope) }
+                }
+                if (gen != bindGeneration || context?.scope != changedScope) return@collect
+                shelf = reloaded
+                if (visible) {
+                    refresh()
+                }
+                epoch++
+            }
+        }
+    }
+
     val resolvedDefault: ExerciseTemplate?
         get() = context?.let { shelf.resolvedDefaultForDay(it.day) }
 

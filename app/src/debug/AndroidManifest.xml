@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <application>
+        <!-- On-demand zero-battery ADB template API; enforces Process.SHELL_UID at runtime. -->
+        <provider
+            android:name="dev.toastlabs.toastlift.data.TemplateApiProvider"
+            android:authorities="${applicationId}.template_api"
+            android:exported="true"
+            tools:ignore="ExportedContentProvider" />
+    </application>
+</manifest>
