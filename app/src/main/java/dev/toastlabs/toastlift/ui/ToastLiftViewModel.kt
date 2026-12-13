@@ -2217,6 +2217,24 @@ internal fun smartPickExerciseScore(
 }
 
 class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
+    internal val exerciseTemplates = ExerciseTemplateController(container, viewModelScope, ::finalizeTemplatePreview) { workout, snapshot ->
+        val session = buildActiveSession(workout)
+        container.workoutRepository.saveActiveSession(session, null, snapshot)
+        container.workoutRepository.clearAbandonedWorkout()
+        syncActiveWorkoutNotification(session)
+        uiState = uiState.copy(
+            activeSession = session,
+            generatedWorkout = null,
+            activeSessionExerciseDetailsById = loadActiveSessionExerciseDetails(session),
+            activeSessionExerciseIndex = null,
+            activeSessionAddExerciseVisible = false,
+            skippedExerciseFeedbackPrompt = null,
+            customExerciseDraft = null,
+            message = null,
+        )
+        refreshAll()
+    }
+
     internal val defaultFeatureConfig = container.defaultFeatureConfig
     internal var featureFlagOverrides by mutableStateOf(container.featureFlagOverrideStore.load())
         private set
@@ -2849,6 +2867,10 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun saveProfile() {
+        if (exerciseTemplates.enabled && uiState.onboardingDraft.splitProgramId != uiState.profile?.splitProgramId) {
+            exerciseTemplates.reset()
+            uiState = uiState.copy(generatedWorkout = null)
+        }
         viewModelScope.launch(Dispatchers.IO) {
             val activeLocationId = uiState.profile?.activeLocationModeId ?: 1L
             val previousProfile = container.userRepository.loadProfile()
@@ -2874,20 +2896,24 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun setActiveLocationMode(locationModeId: Long) {
+        if (exerciseTemplates.enabled) exerciseTemplates.reset()
         viewModelScope.launch(Dispatchers.IO) {
             container.userRepository.setActiveLocation(locationModeId)
             val profile = container.userRepository.loadProfile()
             uiState = uiState.copy(
                 profile = profile,
+                generatedWorkout = uiState.generatedWorkout?.takeIf { it.locationModeId == locationModeId },
                 message = "Active mode set to ${locationName(locationModeId)}.",
             )
         }
     }
 
     fun deleteAllPersonalData() {
+        exerciseTemplates.reset()
         exerciseAiSearchJob?.cancel()
         cancelRestTimer()
         viewModelScope.launch(Dispatchers.IO) {
+            exerciseTemplates.flushEdits()
             container.geminiSearchCredentials.clear()
             container.userRepository.deleteAllPersonalData()
             container.customExerciseRepository.deleteAllCustomExercisesAndSnapshot()
@@ -2921,6 +2947,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
 
     fun preparePersonalDataExport() {
         viewModelScope.launch(Dispatchers.IO) {
+            exerciseTemplates.flushEdits()
             val payload = container.userRepository.exportPersonalDataJson(
                 customExercises = container.customExerciseRepository.exportCustomExercisesJson(),
             )
@@ -2932,12 +2959,15 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun importPersonalData(contents: String) {
+        exerciseTemplates.reset()
         cancelRestTimer()
         viewModelScope.launch(Dispatchers.IO) {
+            exerciseTemplates.flushEdits()
             runCatching { container.personalDataImporter.import(contents) }
                 .onSuccess { summary ->
                     syncActiveWorkoutNotification(null)
                     uiState = uiState.copy(
+                        generatedWorkout = null,
                         activeSession = null,
                         activeSessionExerciseIndex = null,
                         pendingPersonalDataExport = null,
@@ -4206,6 +4236,10 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun generateWorkout() {
+        generateForDay(null)
+    }
+
+    internal fun generateForDay(day: String?) {
         viewModelScope.launch(Dispatchers.IO) {
             val profile = container.userRepository.loadProfile()
             if (profile == null) {
@@ -4220,7 +4254,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
                 locationModes = uiState.locationModes,
                 previousExerciseIds = requestContext.previousExerciseIds,
                 variationSeed = System.currentTimeMillis(),
-                requestedFocus = requestContext.requestedFocus,
+                requestedFocus = day ?: requestContext.requestedFocus,
             )
             val projectedAnalytics = projectedAnalyticsFor(workout)
             uiState = uiState.copy(
@@ -4260,6 +4294,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
 
     fun startGeneratedWorkout() {
         val workout = uiState.generatedWorkout ?: return
+        exerciseTemplates.resetIfNeeded()
         if (workout.exercises.isEmpty()) {
             uiState = uiState.copy(message = "Add at least one exercise to My Plan first.")
             return
@@ -7735,6 +7770,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun reuseHistoryWorkout(workoutId: Long, mode: HistoryReuseMode) {
+        if (exerciseTemplates.enabled) exerciseTemplates.switch(false)
         viewModelScope.launch(Dispatchers.IO) {
             val reusableWorkout = container.workoutRepository.loadHistoryWorkoutForReuse(workoutId)
             if (reusableWorkout == null) {
@@ -8039,6 +8075,29 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
             exercises = exercises,
             estimatedMinutes = updatedMinutes,
         )
+    }
+
+    // Resolve the same history and similarity recommendations as Start, then freeze only this session.
+    private fun finalizeTemplatePreview(workout: WorkoutPlan, profile: UserProfile): WorkoutPlan {
+        val history = container.generatorRepository.loadHistoricalSetsForRecommendations()
+        return workout.copy(exercises = workout.exercises.map { exercise ->
+            if (exercise.startingSets.isNotEmpty()) return@map exercise
+            val target = prescribeExercise(exercise, profile, history, workout.resolvedIntensityCategory())
+            exercise.copy(
+                repRange = target.repRange,
+                suggestedWeight = target.recommendedWeight,
+                startingSets = generatedSessionSetNumbers(exercise.sets).map { number ->
+                    WorkoutExerciseSetDraft(
+                        setNumber = number,
+                        targetReps = target.repRange,
+                        recommendedReps = target.recommendedRepCount,
+                        recommendedWeight = target.recommendedWeight,
+                        recommendationSource = target.source,
+                        recommendationConfidence = target.confidence,
+                    )
+                },
+            )
+        })
     }
 
     private fun buildActiveSession(workout: WorkoutPlan): ActiveSession {

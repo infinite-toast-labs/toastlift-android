@@ -332,6 +332,7 @@ data class WorkoutGenerationRequest(
     val nowUtc: Instant,
     val config: GeneratorAlgorithmConfig = GeneratorAlgorithmConfig.default(),
     val programContext: ProgramSessionContext? = null,
+    val templateIds: List<Long>? = null,
 )
 
 data class GeneratedWorkoutResult(
@@ -761,7 +762,23 @@ class WorkoutGenerationFacade(
             .distinctBy { it.id }
             .mapNotNull { candidate -> applyConstraints(candidate, request.availableEquipment, request.restrictions, request.preferences[candidate.id]) }
 
-        val selected = if (request.programContext != null && request.programContext.forcedExerciseIds.isNotEmpty()) {
+        val selected = if (request.templateIds != null) {
+            val allowed = filteredCandidates.associateBy { it.exercise.id }
+            val conflicts = request.templateIds.filterNot(allowed::containsKey).associateWith { id ->
+                val preference = request.preferences[id]
+                when {
+                    preference?.banned == true -> "Banned exercise"
+                    preference?.hidden == true -> "Hidden exercise"
+                    request.candidates.none { it.id == id } -> "Equipment unavailable at this location"
+                    else -> "Movement restricted or equipment unavailable"
+                }
+            }
+            if (conflicts.isNotEmpty()) throw TemplateConflict(conflicts)
+            selectExercisesWithForced(
+                signalRequest, focusTargets, filteredCandidates, muscleIndex, movementBalance,
+                request.templateIds, null,
+            )
+        } else if (request.programContext != null && request.programContext.forcedExerciseIds.isNotEmpty()) {
             selectExercisesWithForced(
                 request = signalRequest,
                 focusTargets = focusTargets,
@@ -796,7 +813,9 @@ class WorkoutGenerationFacade(
             )
         }
 
-        val timeFit = fitToTimeBudget(
+        val timeFit = if (request.templateIds != null) {
+            TimeFitResult(prescribed, estimateMinutes(prescribed))
+        } else fitToTimeBudget(
             request = signalRequest,
             prescribed = prescribed,
             gymEquipmentBiasPlan = gymEquipmentBiasPlan,
@@ -836,10 +855,10 @@ class WorkoutGenerationFacade(
                 }
                 if (topNeeds.isNotBlank()) add("Priority muscles: $topNeeds.")
                 if (movementNeedSummary.isNotBlank()) add("Movement balance is nudging $movementNeedSummary.")
-                if (gymEquipmentBiasPlan != null && timeFit.exercises.isNotEmpty()) {
+                if (request.templateIds == null && gymEquipmentBiasPlan != null && timeFit.exercises.isNotEmpty()) {
                     add("Gym mode bias favored cable and machine work ($preferredEquipmentCount/${timeFit.exercises.size} exercises).")
                 }
-                add("The session was trimmed to ${max(timeFit.estimatedMinutes, 1)} minutes against a $targetDurationMinutes-minute cap.")
+                if (request.templateIds == null) add("The session was trimmed to ${max(timeFit.estimatedMinutes, 1)} minutes against a $targetDurationMinutes-minute cap.")
             },
         )
     }
@@ -1045,7 +1064,7 @@ class WorkoutGenerationFacade(
         forcedIds: List<Long>,
         gymEquipmentBiasPlan: GymEquipmentBiasPlan?,
     ): List<CandidateEvaluation> {
-        val desiredCount = targetExerciseCount(
+        val desiredCount = request.templateIds?.size ?: targetExerciseCount(
             request.programContext?.timeBudgetMinutes ?: request.profile.durationMinutes,
         )
         val selected = mutableListOf<CandidateEvaluation>()
@@ -1056,7 +1075,18 @@ class WorkoutGenerationFacade(
             if (selected.size >= desiredCount) break
             val match = remaining.firstOrNull { it.exercise.id == forcedId } ?: continue
             val candidate = match.exercise
-            val slotKind = resolveSlotKind(selected.size, desiredCount)
+            val slotKind = if (request.templateIds == null) resolveSlotKind(selected.size, desiredCount)
+            else when {
+                candidate.bodyRegion == "Core" || candidate.classification.contains("carry", true) -> SlotKind.CORE
+                candidate.mechanics.equals("Isolation", true) || candidate.classification.contains("isolation", true) -> SlotKind.ACCESSORY
+                candidate.mechanics.equals("Compound", true) || candidate.classification.contains("compound", true) ->
+                    when (selected.count { it.slotKind == SlotKind.PRIMARY || it.slotKind == SlotKind.SECONDARY }) {
+                        0 -> SlotKind.PRIMARY
+                        1 -> SlotKind.SECONDARY
+                        else -> SlotKind.SUPPORT
+                    }
+                else -> SlotKind.ACCESSORY
+            }
             val performance = buildPerformanceProfile(
                     exerciseId = candidate.id,
                     history = request.history,
@@ -1081,6 +1111,11 @@ class WorkoutGenerationFacade(
                 restrictionNotes = match.notes,
             )
             remaining.removeAll { it.exercise.id == forcedId }
+        }
+
+        if (request.templateIds != null) {
+            check(selected.map { it.exercise.id } == forcedIds)
+            return selected
         }
 
         // Then: fill remaining slots normally

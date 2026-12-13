@@ -964,6 +964,61 @@ class WorkoutGenerationFacadeTest {
         assertTrue(exercise.decisionTrace.contains("work_units=direct_history"))
     }
 
+    private fun templateRequest(ids: List<Long>, minutes: Int = 45) = WorkoutGenerationRequest(
+        profile = profile(goal = "Strength", durationMinutes = minutes),
+        splitProgramName = "Upper/Lower", focus = "upper_body", locationName = "Gym",
+        availableEquipment = setOf("Dumbbell"),
+        candidates = (1L..10L).map {
+            candidate(it, "Lift $it", if (it == 1L) "Biceps" else "Chest", "Dumbbell",
+                classification = if (it == 1L) "Isolation" else "Compound",
+                movementPatterns = listOf("Horizontal Push"))
+        },
+        history = emptyList(), restrictions = emptyList(), preferences = emptyMap(),
+        previousExerciseIds = ids.toSet(), variationSeed = 3L, nowUtc = now, templateIds = ids,
+    )
+
+    @Test
+    fun templatePreservesExactOrderBeyondTimeBudgetAndNeverFillsSmallLists() {
+        val ids = listOf(7L, 5L, 3L, 8L, 2L, 1L, 4L, 6L)
+        val long = facade.generate(templateRequest(ids, 15))
+        assertEquals(ids, long.exercises.map { it.exerciseId })
+        assertTrue(long.estimatedMinutes > 15)
+        assertEquals(listOf(2L), facade.generate(templateRequest(listOf(2L), 90)).exercises.map { it.exerciseId })
+    }
+
+    @Test
+    fun templateRetainsIntensityAndExerciseRolesWhenReordered() {
+        val request = templateRequest(listOf(1L, 2L, 3L, 4L, 5L))
+        val heavy = facade.generate(request.copy(intensityIntent = IntensityPrescriptionIntent.HEAVY))
+        val high = facade.generate(request.copy(intensityIntent = IntensityPrescriptionIntent.HIGH_REPS))
+        assertEquals(heavy.exercises.map { it.exerciseId }, high.exercises.map { it.exerciseId })
+        assertTrue(heavy.exercises[1].repRange != high.exercises[1].repRange)
+        assertTrue(heavy.exercises[0].restSeconds < heavy.exercises[1].restSeconds)
+        assertEquals(heavy.exercises[3].restSeconds, heavy.exercises.last().restSeconds)
+    }
+
+    @Test
+    fun templateReportsAllConflictsWithoutAutomaticReplacements() {
+        val request = templateRequest(listOf(2L, 1L, 15L))
+        val error = runCatching {
+            facade.generate(request.copy(
+                preferences = mapOf(1L to GeneratorPreferenceState(1L, false, false, true, 0.0, null)),
+                restrictions = listOf(GeneratorRestriction("movement_pattern", "Horizontal Push", "hard", null)),
+            ))
+        }.exceptionOrNull() as TemplateConflict
+        assertEquals(setOf(1L, 2L, 15L), error.reasons.keys)
+        assertEquals("Banned exercise", error.reasons[1L])
+    }
+
+    @Test
+    fun templatePreservesTimedExercisePrescription() {
+        val req = templateRequest(listOf(2L))
+        val row = req.candidates[1].copy(workUnits = cardioWorkUnits())
+        val exercise = facade.generate(req.copy(candidates = listOf(row))).exercises.single()
+        assertTrue(exercise.workUnitValuesBySet.isNotEmpty())
+        assertEquals(0, exercise.restSeconds)
+    }
+
     private fun profile(
         goal: String = "General Fitness",
         durationMinutes: Int = 45,

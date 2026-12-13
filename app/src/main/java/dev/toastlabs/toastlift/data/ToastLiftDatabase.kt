@@ -213,6 +213,7 @@ class ToastLiftDatabase(
     }
 
     private fun ensureUserTables(db: SQLiteDatabase) {
+        ExerciseTemplateStore.create(db)
         ensureCatalogColumns(db)
         db.execSQL(
             """

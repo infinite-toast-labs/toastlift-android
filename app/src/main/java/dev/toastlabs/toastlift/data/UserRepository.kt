@@ -7,7 +7,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
 
-internal const val PERSONAL_DATA_EXPORT_SCHEMA_VERSION = 8
+internal const val PERSONAL_DATA_EXPORT_SCHEMA_VERSION = 9
 internal const val PERSONAL_DATA_EXPORT_KIND = "full_personal_data_backup"
 
 class UserRepository(private val database: ToastLiftDatabase) {
@@ -324,6 +324,7 @@ class UserRepository(private val database: ToastLiftDatabase) {
             .put("movement_restrictions", exportMovementRestrictions(db))
             .put("custom_exercises", customExercises)
             .put("workout_templates", exportWorkoutTemplates(db))
+            .put("exercise_templates", ExerciseTemplateStore.export(db))
             .put("workout_feedback_signals", exportWorkoutFeedbackSignals(db))
             .put("completed_workouts", exportCompletedWorkouts(db))
             .putNullable("active_workout", exportSession(db, workoutTable = "active", idColumn = "active_workout_id"))
@@ -354,6 +355,7 @@ class UserRepository(private val database: ToastLiftDatabase) {
             db.execSQL("DELETE FROM earned_bounty_cards")
             db.execSQL("DELETE FROM active_workout_bounties")
             db.execSQL("DELETE FROM workout_templates")
+            ExerciseTemplateStore.restore(db, null)
             db.execSQL("DELETE FROM workout_feedback_signals")
             db.execSQL("DELETE FROM exercise_preferences")
             db.execSQL("DELETE FROM exercise_generated_descriptions")

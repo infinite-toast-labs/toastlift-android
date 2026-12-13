@@ -28,6 +28,7 @@
       "adHocGenerator": true,
       "workoutEditing": true,
       "manualBuilder": true,
+      "exerciseTemplates": false,
       "savedTemplates": false,
       "customExercises": false,
       "aiSearch": false,

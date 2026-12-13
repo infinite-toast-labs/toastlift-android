@@ -43,6 +43,7 @@ EMULATOR_ADB := android-emulator-adb
 
 help:
 	@echo "Targets:"
+	@echo "  make verify-templates             - Test and lint exercise templates and compile device tests"
 	@echo "  make check-version                - Validate version.txt and its Android versionCode mapping"
 	@echo "  make prepare-appreveal            - Clone/update the pinned local AppReveal composite build"
 	@echo "  make test-play-bundle-verifier    - Test signed/unsigned Play bundle verification"
@@ -552,3 +553,7 @@ ship-apk:
 	out="dist/toastlift-v$$(cat version.txt)-$$short"; \
 	scripts/write_zstore_provenance.sh "$(ZSTORE_APK)" "$$commit" "$$(sed -n 's/^APPREVEAL_COMMIT=//p' ci/android-ci.env)" "$$out"; \
 	cp "$(ZSTORE_APK)" "$$out/"
+
+.PHONY: verify-templates
+verify-templates: check-version
+	$(GRADLE) --no-watch-fs :app:testDebugUnitTest :app:compileDebugAndroidTestKotlin :app:lintDebug :app:testZstoreUnitTest :app:lintZstore

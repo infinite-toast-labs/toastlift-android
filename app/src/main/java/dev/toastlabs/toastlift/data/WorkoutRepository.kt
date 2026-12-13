@@ -627,10 +627,13 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
         )
     }
 
-    fun saveActiveSession(session: ActiveSession, selectedExerciseIndex: Int?) {
+    fun saveActiveSession(session: ActiveSession, selectedExerciseIndex: Int?, templateSnapshot: JSONObject? = null) {
         val db = database.open()
         db.beginTransaction()
         try {
+            if (templateSnapshot != null) {
+                ExerciseTemplateStore.write(db, "session/${session.startedAtUtc}", templateSnapshot)
+            }
             db.execSQL("DELETE FROM active_workouts")
             db.execSQL(
                 """
@@ -2048,10 +2051,19 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
     }
 
     fun deleteHistoryWorkout(workoutId: Long) {
-        database.open().execSQL(
-            "DELETE FROM performed_workouts WHERE performed_workout_id = ?",
-            arrayOf(workoutId),
-        )
+        val db = database.open()
+        db.beginTransaction()
+        try {
+            db.execSQL(
+                "DELETE FROM exercise_template_data WHERE entry_key IN " +
+                    "(SELECT 'session/' || started_at_utc FROM performed_workouts WHERE performed_workout_id = ?)",
+                arrayOf(workoutId),
+            )
+            db.execSQL("DELETE FROM performed_workouts WHERE performed_workout_id = ?", arrayOf(workoutId))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     private fun loadExerciseNamesByWorkout(
