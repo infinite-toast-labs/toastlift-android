@@ -48,8 +48,18 @@ cp app/build/outputs/apk/zstore/app-zstore-unsigned.apk \
 The trusted Zstore host independently verifies that bundle without executing
 source from it, signs with the managed per-app key, and creates a draft release.
 
-Promotion is deliberately staged: draft, then canary, device verification, and
-only then stable. The first managed install may require uninstalling an older
+On the trusted operator host, `make zstore-draft` runs `make ship-apk`, verifies
+the candidate with the sibling Zstore checkout, checks version and pinned signer,
+and creates a private draft using this repository’s catalog. It requires the
+configured operator identity (or a single allowed identity), the existing managed
+key and the local credential file. It never generates keys or promotes a draft.
+Keep the returned release ID and verify the digest before promotion.
+
+Promotion follows the staged path from draft to `make zstore-canary`, device
+verification when available, then `make zstore-stable`. The promotion targets
+read the signed draft receipt for the current commit and verify the live
+catalog. Follow the operator guide and record any unavailable device checks
+in the release notes. The first managed install may require uninstalling an older
 ad-hoc package because backward signer compatibility is intentionally not part of
 this first release. Once the Zstore signer is pinned, preserve it for all future
 in-place updates and keep its encrypted off-container backup current.

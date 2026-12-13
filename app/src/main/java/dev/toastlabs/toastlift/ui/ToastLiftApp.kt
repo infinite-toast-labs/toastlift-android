@@ -1433,6 +1433,7 @@ fun ToastLiftApp(
                                             GenerateScreen(
                                                 templates = viewModel.exerciseTemplates,
                                                 generateForDay = viewModel::generateForDay,
+                                                onProgressWorkout = viewModel::openHistoryWorkout,
                                                 state = state,
                                                 features = featureConfig,
                                                 onGenerate = viewModel::generateWorkout,
@@ -1565,6 +1566,7 @@ fun ToastLiftApp(
                                         GenerateScreen(
                                             templates = viewModel.exerciseTemplates,
                                             generateForDay = viewModel::generateForDay,
+                                            onProgressWorkout = viewModel::openHistoryWorkout,
                                             state = state,
                                             features = featureConfig,
                                             onGenerate = viewModel::generateWorkout,
@@ -4783,6 +4785,7 @@ private fun TodayTemplatesListScreen(
 private fun GenerateScreen(
     templates: ExerciseTemplateController,
     generateForDay: (String?) -> Unit,
+    onProgressWorkout: (Long) -> Unit,
     state: AppUiState,
     features: AppFeatureConfig,
     onGenerate: () -> Unit,
@@ -4994,6 +4997,7 @@ private fun GenerateScreen(
         if (inTemplate) {
             ExerciseTemplatePanel(
                 templates, state,
+                onProgressWorkout = onProgressWorkout,
                 onSwap = { showSwapSheet = true },
                 onPick = { id -> substitute = id; templatePicker = true },
                 onDetails = onShowExerciseDetail,

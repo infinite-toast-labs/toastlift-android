@@ -16,9 +16,22 @@ In the Zstore or debug build, open **Generate → Template**. Choose the workout
 
 The separate legacy Saved Templates feature keeps its existing behavior. The Exercise Templates feature flag is enabled for debug and Zstore and disabled in the Play configuration. Turning it off preserves the saved lists.
 
+## Progress
+
+Open **View progress** in the template menu or **Progress** in management, including Archived. The menu starts on the current day. Management starts on the last completed day for the list. Switch to **All days** to count every use of a shared list. Exercise charts always separate exact days and recorded intensities. A list with no remaining saved copy appears under its last recorded name as Deleted. Its recorded order is historical.
+
+- All time includes every linked completed workout with a logged set. Four and twelve weeks include this partial Monday-based week in your current time zone. Active weeks start at first use or the filter boundary, whichever is later. They do not imply a prescribed frequency.
+- Completion counts distinct logged saved exercises against each session’s original list length. Exact sessions require the same set of IDs regardless of order. Temporary exercises are separate. A missing or ambiguous link never counts. A missing saved order excludes that workout from list matching.
+- The chart runs from oldest to newest observation. Tap a dated result for the workout. Since adoption includes only saved appearances across all revisions, even with a narrower period selected. A rename keeps the same history. Restoring a removed movement brings back its own series.
+- A loaded result uses the highest working-set estimated one-rep max, with actual reps and no assumed reps in reserve. Assistance uses the least counterweight at the highest shared rep count. Unloaded reps, loaded sets, time and distance have separate series. Loads stay in their recorded units. An unknown unit cannot support a load change.
+- Compare templates uses a common period across all days. Overlap refers to the current lists or last recorded orders. A direct comparison requires matching movement, location, day, intensity, equipment and measurement, plus two sessions on each side. Equipment comes from the exercise catalog. A difference does not establish cause.
+- Split coverage uses the active location and split, even when browsing another list. Each scheduled occurrence contributes once, with its day assignment ahead of the shared default. Logged sets come only from workouts linked to that split and location. There is no reliable split ID on unrelated workouts. Secondary targets are shown separately. Unresolved days or unknown mappings prevent movement-gap suggestions. Adaptive has only logged coverage.
+
+Progress is calculated on demand on the device from the existing schema-v10 backup data. There is no separate analytics store to sync or clear.
+
 ## Verification
 
-Run `make verify-templates` for debug and Zstore unit tests, lint and compilation of device tests. The Android backup round-trip test requires the permitted Zstore emulator (`emulator-5580`) to execute.
+Run `make verify-templates` for debug and Zstore unit tests, local Robolectric database and Compose checks, lint and compilation of device tests. The Android backup round-trip test requires the permitted Zstore emulator (`emulator-5580`) to execute.
 
 1. Test intensity splits (Formula A and Formula B), Upper/Lower Day 2, Adaptive, and independent Home/Gym defaults. Verify completing Upper Day 2 advances to Lower Day 2 and abandoning leaves rotation unchanged.
 2. Switch modes, swap days, and reopen during editing. Verify independent drafts (today keyed by raw day, durable edits keyed by template ID, new drafts keyed by creating day), default resolution order, and safe recovery for orphaned assignments.
