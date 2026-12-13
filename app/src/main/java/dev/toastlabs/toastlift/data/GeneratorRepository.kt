@@ -200,31 +200,7 @@ class GeneratorRepository(
         if (split.name == "Adaptive") generationFacade.resolveAdaptiveFocus(profile, loadHistoricalSets(), Instant.now())
         else determineFocus(split, profile.goal, null)
 
-    internal fun normalizeFocus(focus: String): String {
-        return when (focus) {
-            "upper_body_2" -> "upper_body"
-            "lower_body_2" -> "lower_body"
-            FORMULA_A_UPPER_PUSH_STRENGTH_FOCUS_KEY,
-            FORMULA_A_UPPER_PUSH_HIGH_REPS_FOCUS_KEY,
-            -> "push_day"
-            FORMULA_A_UPPER_PULL_STRENGTH_FOCUS_KEY,
-            FORMULA_A_UPPER_PULL_HIGH_REPS_FOCUS_KEY,
-            -> "pull_day"
-            FORMULA_A_LOWER_HIGH_REPS_FOCUS_KEY,
-            FORMULA_A_LOWER_STRENGTH_FOCUS_KEY,
-            -> "lower_body"
-            FORMULA_B_GLUTES_HAMSTRINGS_STRENGTH_FOCUS_KEY,
-            FORMULA_B_GLUTES_HAMSTRINGS_HIGH_REPS_FOCUS_KEY,
-            -> FORMULA_B_GLUTES_HAMSTRINGS_DAY_FOCUS_KEY
-            FORMULA_B_UPPER_CHEST_HIGH_REPS_FOCUS_KEY,
-            FORMULA_B_UPPER_CHEST_STRENGTH_FOCUS_KEY,
-            -> FORMULA_B_UPPER_CHEST_DAY_FOCUS_KEY
-            FORMULA_B_REAR_SIDE_DELTS_STRENGTH_FOCUS_KEY,
-            FORMULA_B_REAR_SIDE_DELTS_HIGH_REPS_FOCUS_KEY,
-            -> FORMULA_B_REAR_SIDE_DELTS_DAY_FOCUS_KEY
-            else -> focus
-        }
-    }
+    internal fun normalizeFocus(focus: String): String = normalizeFocusKey(focus)
 
     private fun queryCandidateExercises(
         focus: String,
@@ -675,6 +651,39 @@ internal fun persistedGeneratedWorkoutFocusKey(
     resolvedFocus: String,
     normalizedFocus: String,
 ): String = requestedFocus ?: resolvedFocus.ifBlank { normalizedFocus }
+
+internal fun normalizeFocusKey(focus: String): String {
+    return when (focus) {
+        "upper_body_2" -> "upper_body"
+        "lower_body_2" -> "lower_body"
+        FORMULA_A_UPPER_PUSH_STRENGTH_FOCUS_KEY,
+        FORMULA_A_UPPER_PUSH_HIGH_REPS_FOCUS_KEY,
+        -> "push_day"
+        FORMULA_A_UPPER_PULL_STRENGTH_FOCUS_KEY,
+        FORMULA_A_UPPER_PULL_HIGH_REPS_FOCUS_KEY,
+        -> "pull_day"
+        FORMULA_A_LOWER_HIGH_REPS_FOCUS_KEY,
+        FORMULA_A_LOWER_STRENGTH_FOCUS_KEY,
+        -> "lower_body"
+        FORMULA_B_GLUTES_HAMSTRINGS_STRENGTH_FOCUS_KEY,
+        FORMULA_B_GLUTES_HAMSTRINGS_HIGH_REPS_FOCUS_KEY,
+        -> FORMULA_B_GLUTES_HAMSTRINGS_DAY_FOCUS_KEY
+        FORMULA_B_UPPER_CHEST_HIGH_REPS_FOCUS_KEY,
+        FORMULA_B_UPPER_CHEST_STRENGTH_FOCUS_KEY,
+        -> FORMULA_B_UPPER_CHEST_DAY_FOCUS_KEY
+        FORMULA_B_REAR_SIDE_DELTS_STRENGTH_FOCUS_KEY,
+        FORMULA_B_REAR_SIDE_DELTS_HIGH_REPS_FOCUS_KEY,
+        -> FORMULA_B_REAR_SIDE_DELTS_DAY_FOCUS_KEY
+        else -> focus
+    }
+}
+
+internal fun siblingDaysForScope(splitProgramName: String, normalizedFocus: String): List<String> {
+    if (splitProgramName == "Adaptive") return emptyList()
+    return splitSequenceForName(splitProgramName)
+        .filter { normalizeFocusKey(it) == normalizedFocus }
+        .distinct()
+}
 
 internal fun splitSequenceForName(splitProgramName: String): List<String> {
     return when (splitProgramName) {

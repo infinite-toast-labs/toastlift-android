@@ -7748,14 +7748,29 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
     private fun focusDisplayName(focus: String): String = programFocusLabel(SessionFocus.fromFocusKey(focus))
 
     fun openHistoryWorkout(workoutId: Long) {
+        exerciseTemplates.checkCompletedWorkoutTemplateSource(null)
         viewModelScope.launch(Dispatchers.IO) {
             val detail = container.workoutRepository.loadHistoryDetail(workoutId) ?: return@launch
             uiState = uiState.copy(selectedHistoryDetail = detail)
+            exerciseTemplates.checkCompletedWorkoutTemplateSource(detail.id)
         }
     }
 
     fun closeHistoryWorkout() {
+        exerciseTemplates.checkCompletedWorkoutTemplateSource(null)
         uiState = uiState.copy(selectedHistoryDetail = null)
+    }
+
+    fun openSaveCompletedWorkoutToTemplate(workoutId: Long) {
+        exerciseTemplates.openSaveFromCompletedWorkout(
+            workoutId = workoutId,
+            splitPrograms = uiState.splitPrograms,
+            onError = { text -> uiState = uiState.copy(message = text) },
+        )
+    }
+
+    fun notifyTemplateMessage(text: String) {
+        uiState = uiState.copy(message = text)
     }
 
     fun deleteHistoryWorkout(workoutId: Long) {

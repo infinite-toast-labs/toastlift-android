@@ -1779,6 +1779,10 @@ fun ToastLiftApp(
                 HistoryDetailSheet(
                     detail = detail,
                     showAbFlags = state.profile?.historyWorkoutAbFlagsVisible == true,
+                    canSaveToTemplate = featureConfig.generate.exerciseTemplates &&
+                        featureConfig.generate.adHocGenerator &&
+                        viewModel.exerciseTemplates.completedWorkoutHasTemplateSource,
+                    onSaveToTemplate = { viewModel.openSaveCompletedWorkoutToTemplate(detail.id) },
                     onDismiss = viewModel::closeHistoryWorkout,
                     onViewReceipt = { viewModel.openHistoryReceipt(detail.id) },
                     onReuseWorkout = { mode -> viewModel.reuseHistoryWorkout(detail.id, mode) },
@@ -1788,6 +1792,10 @@ fun ToastLiftApp(
                     onOpenExerciseVideos = viewModel::openExerciseVideos,
                 )
             }
+            SaveChangesToTemplateDialog(
+                controller = viewModel.exerciseTemplates,
+                onMessage = viewModel::notifyTemplateMessage,
+            )
             if (state.activeSession == null) state.skippedExerciseFeedbackPrompt?.let { prompt ->
                 SkippedExerciseFeedbackSheet(
                     prompt = prompt,
@@ -5032,7 +5040,13 @@ private fun GenerateScreen(
         if (!inTemplate && generateVisibility.adHocGenerator) state.generatedWorkout?.let { workout ->
             if (useTemplates && templates.context != null && workout.exercises.isNotEmpty()) {
                 TextButton(onClick = {
-                    templates.begin(TemplateDraft("Main", workout.exercises.map { it.exerciseId }.distinct()))
+                    templates.begin(
+                        TemplateDraft(
+                            name = uniqueTemplateName("Main", templates.shelf.lists),
+                            ids = workout.exercises.map { it.exerciseId }.distinct(),
+                            focus = templates.context?.day.orEmpty(),
+                        ),
+                    )
                 }) { Text("Use these exercises as a template") }
             }
             GeneratedWorkoutCard(
@@ -19246,6 +19260,8 @@ private fun EditableExerciseVideoLinkCard(
 private fun HistoryDetailSheet(
     detail: HistoryDetail,
     showAbFlags: Boolean,
+    canSaveToTemplate: Boolean = false,
+    onSaveToTemplate: () -> Unit = {},
     onDismiss: () -> Unit,
     onViewReceipt: () -> Unit,
     onReuseWorkout: (HistoryReuseMode) -> Unit,
@@ -19257,6 +19273,7 @@ private fun HistoryDetailSheet(
     var infoFlag by remember { mutableStateOf<WorkoutAbFlagSnapshot?>(null) }
     var showReuseDialog by remember { mutableStateOf(false) }
     var showDeleteConfirmation by remember { mutableStateOf(false) }
+    var showOverflowMenu by remember(detail.id) { mutableStateOf(false) }
     ToastLiftModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
@@ -19265,7 +19282,39 @@ private fun HistoryDetailSheet(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(detail.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    detail.title,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                if (canSaveToTemplate) {
+                    Box {
+                        IconButton(
+                            onClick = { showOverflowMenu = true },
+                            modifier = Modifier.semantics { contentDescription = "Workout options" },
+                        ) {
+                            Text("⋮", style = MaterialTheme.typography.headlineMedium)
+                        }
+                        DropdownMenu(
+                            expanded = showOverflowMenu,
+                            onDismissRequest = { showOverflowMenu = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Save changes to template") },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onSaveToTemplate()
+                                },
+                            )
+                        }
+                    }
+                }
+            }
             Text(
                 "${detail.startedAtUtc.replace("T", " ").removeSuffix("Z")} • ${detail.origin.replaceFirstChar { it.uppercase() }}",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
