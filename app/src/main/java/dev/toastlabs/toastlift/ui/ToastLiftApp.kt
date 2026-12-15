@@ -6304,6 +6304,77 @@ private fun exerciseDiscoveryAngleLabel(angle: String): String {
  * button, progress, errors, and matches. Match cards are supplied by the
  * caller so each surface keeps its existing card style and tap targets.
  */
+@Composable
+private fun GeminiApiKeyDialog(
+    credentials: dev.toastlabs.toastlift.data.GeminiSearchCredentials,
+    description: String,
+    confirmLabel: String,
+    onDismiss: () -> Unit,
+    onSaved: () -> Unit,
+    onCleared: () -> Unit = {},
+) {
+    var keyInput by remember { mutableStateOf("") }
+    var keyError by remember { mutableStateOf<String?>(null) }
+    val savedSuffix = remember(credentials) { credentials.maskedSuffix() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Gemini API key") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(description)
+                Text(
+                    text = if (savedSuffix != null) {
+                        "Key saved on this device ($savedSuffix). Enter a new key below to replace it."
+                    } else {
+                        "No Gemini API key is saved on this device yet."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = keyInput,
+                    onValueChange = {
+                        keyInput = it
+                        keyError = null
+                    },
+                    label = { Text(if (savedSuffix != null) "New API key" else "API key") },
+                    singleLine = true,
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                )
+                keyError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    if (runCatching { credentials.save(keyInput) }.isSuccess) {
+                        onSaved()
+                    } else {
+                        keyError = "Could not save the key. Check the value and try again."
+                    }
+                },
+                enabled = keyInput.isNotBlank(),
+            ) { Text(confirmLabel) }
+        },
+        dismissButton = {
+            Row {
+                if (savedSuffix != null) {
+                    TextButton(
+                        onClick = {
+                            if (runCatching { credentials.clear() }.isSuccess) {
+                                onCleared()
+                            } else {
+                                keyError = "Could not remove the key. Try again."
+                            }
+                        },
+                    ) { Text("Remove key") }
+                }
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        },
+    )
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ExerciseAiSearchPanel(
@@ -6320,40 +6391,28 @@ private fun ExerciseAiSearchPanel(
     val credentials = remember(context) { dev.toastlabs.toastlift.data.GeminiSearchCredentials(context) }
     val requiresOwnKey = dev.toastlabs.toastlift.BuildConfig.BUILD_TYPE == "zstore"
     var showKeyDialog by remember { mutableStateOf(false) }
-    var keyInput by remember { mutableStateOf("") }
-    var keyError by remember { mutableStateOf<String?>(null) }
+    var runAfterKeySave by remember { mutableStateOf(false) }
     val startSearch = {
-        if (requiresOwnKey && credentials.read().isNullOrBlank()) showKeyDialog = true else onSearch()
+        if (requiresOwnKey && !credentials.isSaved()) {
+            runAfterKeySave = true
+            showKeyDialog = true
+        } else {
+            onSearch()
+        }
     }
     if (showKeyDialog) {
-        AlertDialog(
-            onDismissRequest = { showKeyDialog = false; keyInput = ""; keyError = null },
-            title = { Text("Gemini API key") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("AI search sends your search text and the exercise catalog to Google Gemini. Your key is stored encrypted on this device.")
-                    OutlinedTextField(value = keyInput, onValueChange = { keyInput = it },
-                        label = { Text("API key") }, singleLine = true,
-                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
-                    keyError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                }
+        GeminiApiKeyDialog(
+            credentials = credentials,
+            description = "AI search sends your search text and the exercise catalog to Google Gemini. Your key is stored privately on this device and kept across app updates.",
+            confirmLabel = if (runAfterKeySave) "Save and search" else "Save",
+            onDismiss = { showKeyDialog = false },
+            onSaved = {
+                showKeyDialog = false
+                if (runAfterKeySave) onSearch()
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    if (runCatching { credentials.save(keyInput) }.isSuccess) {
-                        keyInput = ""; keyError = null; showKeyDialog = false; onSearch()
-                    } else keyError = "Could not save the key. Check the value and try again."
-                }, enabled = keyInput.isNotBlank()) { Text("Save and search") }
-            },
-            dismissButton = {
-                Row {
-                    TextButton(onClick = {
-                        if (runCatching { credentials.clear() }.isSuccess) {
-                            keyInput = ""; keyError = null; showKeyDialog = false; onClear()
-                        } else keyError = "Could not remove the key. Try again."
-                    }) { Text("Remove key") }
-                    TextButton(onClick = { keyInput = ""; showKeyDialog = false }) { Text("Cancel") }
-                }
+            onCleared = {
+                showKeyDialog = false
+                onClear()
             },
         )
     }
@@ -6363,7 +6422,7 @@ private fun ExerciseAiSearchPanel(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (requiresOwnKey && !isLoading) {
-            TextButton(onClick = { keyInput = ""; keyError = null; showKeyDialog = true }) { Text("Set or change Gemini key") }
+            TextButton(onClick = { runAfterKeySave = false; showKeyDialog = true }) { Text("Set or change Gemini key") }
         }
         when {
             isLoading -> {
@@ -11373,6 +11432,48 @@ private fun ProfileEditor(
             }
         }
 
+        if (dev.toastlabs.toastlift.BuildConfig.BUILD_TYPE == "zstore") {
+            val profileContext = LocalContext.current
+            val profileCredentials = remember(profileContext) {
+                dev.toastlabs.toastlift.data.GeminiSearchCredentials(profileContext)
+            }
+            var showProfileKeyDialog by remember { mutableStateOf(false) }
+            var profileKeySuffix by remember(profileCredentials) {
+                mutableStateOf(profileCredentials.maskedSuffix())
+            }
+            CompactSectionCard(
+                title = "Gemini AI Key",
+                subtitle = if (profileKeySuffix != null) {
+                    "Saved on this device ($profileKeySuffix) and kept across app updates"
+                } else {
+                    "Set once for AI search, custom exercises, and exercise descriptions"
+                },
+            ) {
+                OutlinedButton(
+                    onClick = { showProfileKeyDialog = true },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(if (profileKeySuffix != null) "Change or remove Gemini key" else "Set Gemini API key")
+                }
+            }
+            if (showProfileKeyDialog) {
+                GeminiApiKeyDialog(
+                    credentials = profileCredentials,
+                    description = "Used for Gemini AI search, custom exercise generation, and exercise descriptions. Your key is stored privately on this device and kept across app updates.",
+                    confirmLabel = "Save",
+                    onDismiss = { showProfileKeyDialog = false },
+                    onSaved = {
+                        profileKeySuffix = profileCredentials.maskedSuffix()
+                        showProfileKeyDialog = false
+                    },
+                    onCleared = {
+                        profileKeySuffix = profileCredentials.maskedSuffix()
+                        showProfileKeyDialog = false
+                    },
+                )
+            }
+        }
+
         if (onExportPersonalData != null || onImportPersonalData != null || onDeletePersonalData != null || onOpenPrivacyPolicy != null) {
             CompactSectionCard(
                 title = "Privacy",
@@ -14612,54 +14713,26 @@ private fun CustomExerciseEditorScreen(
     val credentials = remember(context) { dev.toastlabs.toastlift.data.GeminiSearchCredentials(context) }
     val requiresOwnKey = dev.toastlabs.toastlift.BuildConfig.BUILD_TYPE == "zstore"
     var showKeyDialog by remember { mutableStateOf(false) }
-    var keyInput by remember { mutableStateOf("") }
-    var keyError by remember { mutableStateOf<String?>(null) }
+    var runAfterKeySave by remember { mutableStateOf(false) }
     val startGenerate = {
-        if (requiresOwnKey && credentials.read().isNullOrBlank()) showKeyDialog = true else onGenerate()
+        if (requiresOwnKey && !credentials.isSaved()) {
+            runAfterKeySave = true
+            showKeyDialog = true
+        } else {
+            onGenerate()
+        }
     }
     if (showKeyDialog) {
-        AlertDialog(
-            onDismissRequest = { showKeyDialog = false; keyInput = ""; keyError = null },
-            title = { Text("Gemini API key") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("AI exercise generation sends the exercise name and exercise taxonomy to Google Gemini. Your key is stored encrypted on this device.")
-                    OutlinedTextField(
-                        value = keyInput,
-                        onValueChange = { keyInput = it },
-                        label = { Text("API key") },
-                        singleLine = true,
-                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                    )
-                    keyError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                }
+        GeminiApiKeyDialog(
+            credentials = credentials,
+            description = "AI exercise generation sends the exercise name and exercise taxonomy to Google Gemini. Your key is stored privately on this device and kept across app updates.",
+            confirmLabel = if (runAfterKeySave) "Save and generate" else "Save",
+            onDismiss = { showKeyDialog = false },
+            onSaved = {
+                showKeyDialog = false
+                if (runAfterKeySave) onGenerate()
             },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        if (runCatching { credentials.save(keyInput) }.isSuccess) {
-                            keyInput = ""; keyError = null; showKeyDialog = false; onGenerate()
-                        } else {
-                            keyError = "Could not save the key. Check the value and try again."
-                        }
-                    },
-                    enabled = keyInput.isNotBlank(),
-                ) { Text("Save and generate") }
-            },
-            dismissButton = {
-                Row {
-                    TextButton(
-                        onClick = {
-                            if (runCatching { credentials.clear() }.isSuccess) {
-                                keyInput = ""; keyError = null; showKeyDialog = false
-                            } else {
-                                keyError = "Could not remove the key. Try again."
-                            }
-                        },
-                    ) { Text("Remove key") }
-                    TextButton(onClick = { keyInput = ""; showKeyDialog = false }) { Text("Cancel") }
-                }
-            },
+            onCleared = { showKeyDialog = false },
         )
     }
     Scaffold(
@@ -14739,7 +14812,7 @@ private fun CustomExerciseEditorScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     if (requiresOwnKey && !draft.isGenerating) {
-                        TextButton(onClick = { keyInput = ""; keyError = null; showKeyDialog = true }) {
+                        TextButton(onClick = { runAfterKeySave = false; showKeyDialog = true }) {
                             Text("Set or change Gemini key")
                         }
                     }
@@ -19090,8 +19163,21 @@ private fun ExerciseDescriptionSheet(
     onGenerateDescription: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val credentials = remember(context) { dev.toastlabs.toastlift.data.GeminiSearchCredentials(context) }
+    val requiresOwnKey = dev.toastlabs.toastlift.BuildConfig.BUILD_TYPE == "zstore"
     val canGenerateDescription = description == null || hasGeneratedDescription
     var showReplaceDialog by rememberSaveable(exerciseName, hasGeneratedDescription) { mutableStateOf(false) }
+    var showKeyDialog by remember { mutableStateOf(false) }
+    var runAfterKeySave by remember { mutableStateOf(false) }
+    val startGenerateDescription = {
+        if (requiresOwnKey && !credentials.isSaved()) {
+            runAfterKeySave = true
+            showKeyDialog = true
+        } else {
+            onGenerateDescription()
+        }
+    }
 
     ToastLiftModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -19112,7 +19198,7 @@ private fun ExerciseDescriptionSheet(
                             if (hasGeneratedDescription) {
                                 showReplaceDialog = true
                             } else {
-                                onGenerateDescription()
+                                startGenerateDescription()
                             }
                         },
                         enabled = !isGeneratingDescription,
@@ -19169,6 +19255,11 @@ private fun ExerciseDescriptionSheet(
                     }
                 }
             }
+            if (requiresOwnKey && canGenerateDescription && !isGeneratingDescription) {
+                TextButton(onClick = { runAfterKeySave = false; showKeyDialog = true }) {
+                    Text("Set or change Gemini key")
+                }
+            }
             Button(
                 onClick = onDismiss,
                 modifier = Modifier.fillMaxWidth(),
@@ -19188,8 +19279,22 @@ private fun ExerciseDescriptionSheet(
             onDismiss = { showReplaceDialog = false },
             onConfirm = {
                 showReplaceDialog = false
-                onGenerateDescription()
+                startGenerateDescription()
             },
+        )
+    }
+
+    if (showKeyDialog) {
+        GeminiApiKeyDialog(
+            credentials = credentials,
+            description = "AI descriptions send the exercise context to Google Gemini. Your key is stored privately on this device and kept across app updates.",
+            confirmLabel = if (runAfterKeySave) "Save and generate" else "Save",
+            onDismiss = { showKeyDialog = false },
+            onSaved = {
+                showKeyDialog = false
+                if (runAfterKeySave) onGenerateDescription()
+            },
+            onCleared = { showKeyDialog = false },
         )
     }
 }
