@@ -1,53 +1,153 @@
 package dev.toastlabs.toastlift.data
 
 import android.content.Context
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
+import android.content.SharedPreferences
 import android.util.Base64
+import java.io.File
 import java.security.KeyStore
 import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-/** Stores only ciphertext in app-private preferences; the encryption key remains in Android Keystore. */
-internal class GeminiSearchCredentials(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences("gemini_search", Context.MODE_PRIVATE)
-    private val alias = "toastlift.gemini.search.v1"
+/**
+ * Stores the device-local Gemini API key in app-private storage (MODE_PRIVATE SharedPreferences
+ * plus a redundant app-private mirror in noBackupFilesDir) without depending on AndroidKeyStore
+ * availability across app or OS updates.
+ *
+ * Existing installs that previously stored AndroidKeyStore-backed AES-GCM ciphertext are
+ * transparently migrated on first successful read.
+ */
+internal class GeminiSearchCredentials internal constructor(
+    private val prefs: SharedPreferences,
+    private val mirrorFile: File? = null,
+    private val legacyDecrypt: (ivBase64: String, ciphertextBase64: String) -> String? = ::decryptLegacyKeystore,
+    private val legacyDeleteKey: () -> Unit = ::deleteLegacyKeystoreEntry,
+) {
+    constructor(context: Context) : this(
+        prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
+        mirrorFile = File(context.applicationContext.noBackupFilesDir, MIRROR_FILE_NAME),
+    )
 
-    private fun secretKey(create: Boolean): SecretKey? {
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(alias, null) as? SecretKey)?.let { return it }
-        if (!create) return null
-        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
-            init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .build())
-            generateKey()
+    fun read(): String? {
+        prefs.getString(KEY_API_KEY, null)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { key ->
+                ensureMirror(key)
+                return key
+            }
+
+        readMirror()?.let { key ->
+            prefs.edit()
+                .putString(KEY_API_KEY, key)
+                .remove(LEGACY_KEY_IV)
+                .remove(LEGACY_KEY_CIPHERTEXT)
+                .commit()
+            return key
         }
+
+        val legacyIv = prefs.getString(LEGACY_KEY_IV, null)
+        val legacyCiphertext = prefs.getString(LEGACY_KEY_CIPHERTEXT, null)
+        if (!legacyIv.isNullOrBlank() && !legacyCiphertext.isNullOrBlank()) {
+            val migrated = runCatching { legacyDecrypt(legacyIv, legacyCiphertext) }
+                .getOrNull()
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+            if (migrated != null) {
+                persistDurable(migrated)
+                return migrated
+            }
+        }
+        return null
     }
 
-    fun read(): String? = runCatching {
-        val encoded = prefs.getString("ciphertext", null) ?: return null
-        val iv = Base64.decode(prefs.getString("iv", null) ?: return null, Base64.NO_WRAP)
-        val key = secretKey(false) ?: return null
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
-        String(cipher.doFinal(Base64.decode(encoded, Base64.NO_WRAP)), Charsets.UTF_8)
-    }.getOrNull()
+    fun isSaved(): Boolean = !read().isNullOrBlank()
+
+    fun maskedSuffix(): String? {
+        val value = read()?.trim().orEmpty()
+        if (value.isEmpty()) return null
+        return if (value.length <= 4) "••••" else "…${value.takeLast(4)}"
+    }
 
     fun save(value: String) {
-        require(value.isNotBlank())
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, requireNotNull(secretKey(true)))
-        val encrypted = cipher.doFinal(value.trim().toByteArray(Charsets.UTF_8))
-        check(prefs.edit().putString("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
-            .putString("ciphertext", Base64.encodeToString(encrypted, Base64.NO_WRAP)).commit())
+        val trimmed = value.trim()
+        require(trimmed.isNotBlank())
+        persistDurable(trimmed)
     }
 
     fun clear() {
         check(prefs.edit().clear().commit())
-        KeyStore.getInstance("AndroidKeyStore").apply { load(null); deleteEntry(alias) }
+        runCatching { mirrorFile?.delete() }
+        runCatching { legacyDeleteKey() }
+    }
+
+    private fun persistDurable(trimmed: String) {
+        check(
+            prefs.edit()
+                .putString(KEY_API_KEY, trimmed)
+                .remove(LEGACY_KEY_IV)
+                .remove(LEGACY_KEY_CIPHERTEXT)
+                .commit(),
+        )
+        ensureMirror(trimmed)
+        runCatching { legacyDeleteKey() }
+    }
+
+    private fun readMirror(): String? = runCatching {
+        val file = mirrorFile ?: return null
+        if (!file.isFile) return null
+        file.readText(Charsets.UTF_8).trim().takeIf { it.isNotEmpty() }
+    }.getOrNull()
+
+    private fun ensureMirror(value: String) {
+        val file = mirrorFile ?: return
+        runCatching {
+            val current = if (file.isFile) file.readText(Charsets.UTF_8).trim() else null
+            if (current == value) return
+            file.parentFile?.mkdirs()
+            val temp = File(file.parentFile, "$MIRROR_FILE_NAME.tmp")
+            temp.writeText(value, Charsets.UTF_8)
+            restrictOwnerOnly(temp)
+            if (!temp.renameTo(file)) {
+                file.writeText(value, Charsets.UTF_8)
+                restrictOwnerOnly(file)
+                temp.delete()
+            } else {
+                restrictOwnerOnly(file)
+            }
+        }
+    }
+
+    private fun restrictOwnerOnly(file: File) {
+        file.setReadable(false, false)
+        file.setReadable(true, true)
+        file.setWritable(false, false)
+        file.setWritable(true, true)
+    }
+
+    internal companion object {
+        internal const val PREFS_NAME = "gemini_search"
+        internal const val KEY_API_KEY = "api_key_v2"
+        internal const val LEGACY_KEY_IV = "iv"
+        internal const val LEGACY_KEY_CIPHERTEXT = "ciphertext"
+        internal const val LEGACY_KEYSTORE_ALIAS = "toastlift.gemini.search.v1"
+        private const val MIRROR_FILE_NAME = "gemini_api_key.v2"
+
+        private fun decryptLegacyKeystore(ivBase64: String, ciphertextBase64: String): String? {
+            val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            val key = store.getKey(LEGACY_KEYSTORE_ALIAS, null) as? SecretKey ?: return null
+            val iv = Base64.decode(ivBase64, Base64.NO_WRAP)
+            val encrypted = Base64.decode(ciphertextBase64, Base64.NO_WRAP)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+            return String(cipher.doFinal(encrypted), Charsets.UTF_8)
+        }
+
+        private fun deleteLegacyKeystoreEntry() {
+            val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            if (store.containsAlias(LEGACY_KEYSTORE_ALIAS)) {
+                store.deleteEntry(LEGACY_KEYSTORE_ALIAS)
+            }
+        }
     }
 }

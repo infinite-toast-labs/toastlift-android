@@ -7,6 +7,8 @@ import dev.toastlabs.toastlift.config.FeatureConfigLoader
 import dev.toastlabs.toastlift.config.FeatureFlagOverrideStore
 import dev.toastlabs.toastlift.config.applyOverrides
 
+private const val ZSTORE_GEMINI_MODEL = "gemini-3.5-flash-lite"
+
 class AppContainer(
     context: Context,
     val dataEnvironment: DataEnvironment = DataEnvironment.real(),
@@ -22,9 +24,26 @@ class AppContainer(
 
     internal val exerciseTemplates = ExerciseTemplateStore(toastLiftDatabase)
     val catalogRepository = CatalogRepository(toastLiftDatabase)
-    internal val exerciseDescriptionService = ExerciseDescriptionService(catalogRepository)
-    val userRepository = UserRepository(toastLiftDatabase)
     internal val geminiSearchCredentials = GeminiSearchCredentials(context.applicationContext)
+    internal val exerciseDescriptionService = if (BuildConfig.BUILD_TYPE == "zstore") {
+        ExerciseDescriptionService(
+            catalogRepository = catalogRepository,
+            remoteGenerator = object : ExerciseDescriptionRemoteGenerator {
+                override val generationModel: String = ZSTORE_GEMINI_MODEL
+                override val generationPromptVersion: String = EXERCISE_DESCRIPTION_PROMPT_VERSION
+                override fun generate(
+                    detail: ExerciseDetail,
+                    nearbyExercises: List<ExerciseSummary>,
+                ): GeneratedExerciseDescriptionContent = GeminiExerciseDescriptionRemoteGenerator(
+                    apiKey = geminiSearchCredentials.read().orEmpty(),
+                    model = ZSTORE_GEMINI_MODEL,
+                ).generate(detail, nearbyExercises)
+            },
+        )
+    } else {
+        ExerciseDescriptionService(catalogRepository)
+    }
+    val userRepository = UserRepository(toastLiftDatabase)
     val customExerciseRepository = CustomExerciseRepository(
         context = context.applicationContext,
         database = toastLiftDatabase,
@@ -34,7 +53,7 @@ class AppContainer(
             {
                 GeminiExerciseMetadataGenerator(
                     apiKey = geminiSearchCredentials.read().orEmpty(),
-                    model = "gemini-3.5-flash-lite",
+                    model = ZSTORE_GEMINI_MODEL,
                 )
             }
         } else {
@@ -45,7 +64,7 @@ class AppContainer(
     internal val exerciseDiscoveryService = ExerciseDiscoveryService()
     internal val exerciseAiSearchService = if (BuildConfig.BUILD_TYPE == "zstore") {
         ExerciseAiSearchService(object : ExerciseAiSearchRemoteGenerator {
-            override val model = "gemini-3.5-flash-lite"
+            override val model = ZSTORE_GEMINI_MODEL
             override fun generate(prompt: String): String = GeminiExerciseAiSearchRemoteGenerator(
                 apiKey = geminiSearchCredentials.read().orEmpty(),
                 configuredModel = model,
