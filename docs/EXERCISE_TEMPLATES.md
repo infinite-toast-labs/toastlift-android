@@ -46,4 +46,4 @@ Session snapshots use the workout start timestamp to associate a template ID, re
 
 Zstore and debug builds expose a zero-battery, on-demand `ContentProvider` (`content://<applicationId>.template_api`) via Android Binder IPC (`adb shell content call`). There is no background service, socket listener, or polling loop, and callers other than `adb shell` (UID 2000), root, or the app itself are rejected with `SecurityException`. Play release builds do not declare the provider.
 
-Supported methods: `ping`, `list_scopes`, `search_exercises`, `list_templates`, `upsert_template`, `set_default`, `archive_template`, and `delete_template`. Use `scripts/toastlift-template-api.py` to invoke it cleanly with Base64-encoded JSON over wireless ADB or Tailscale.
+Supported methods: `ping`, `list_scopes`, `search_exercises`, `list_templates`, `upsert_template`, `set_default`, `archive_template`, and `delete_template`. Use `scripts/toastlift-template-api.py` to invoke it cleanly with Base64-encoded JSON over wireless ADB or Tailscale. See [ADB_TEMPLATE_API.md](ADB_TEMPLATE_API.md) for full method reference, security details, and CLI examples.
