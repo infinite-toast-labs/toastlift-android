@@ -84,3 +84,7 @@ tmp
 toastlift-personal-data-*.json
 
 /dist/
+
+# Python bytecode & local sync-host runtime state
+*.pyc
+*.tlbak.enc
