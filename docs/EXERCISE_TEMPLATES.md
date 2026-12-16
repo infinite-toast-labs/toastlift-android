@@ -4,6 +4,18 @@ In the Zstore or debug build, open **Generate → Template**. Choose the workout
 
 **Profile → Developer Settings → Prefer Templates** selects the resolved default list for the current location, split and scheduled day. The app falls back to generation when there is no active list. An unresolved equipment or movement conflict leaves the list visible for review. An orphaned day assignment surfaces a repair action with the shared default available. The initial preference is Generated.
 
+## Terminology
+
+| Term | Definition |
+| --- | --- |
+| **Split Program** | Overarching training structure (e.g., Upper/Lower, 6-Day PPL Intensity). |
+| **Workout Type** | Individual workout category within a split program (e.g., Upper Body, Push). |
+| **Exercise Template** | Named, reusable, user-defined ordered list of exercises (without fixed sets, reps, or loads). |
+| **Default Template** | Primary exercise template resolved for a workout type within a split program and location. |
+| **Exercise Prescription** | Dynamically calculated sets, reps, load, and rest for an exercise. |
+| **Generated Mode** | Engine selects both the exercises and their prescriptions. |
+| **Template Mode** | User defines the exercises; the engine dynamically calculates their prescriptions. |
+
 ## Which changes last?
 
 - **Edit today's workout** lets you replace, reorder, skip or add exercises for this session. Start consumes that day's draft. Changes made during the active workout also stay local to that session.
