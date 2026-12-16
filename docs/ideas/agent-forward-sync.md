@@ -3,6 +3,8 @@
 **Status:** Exploratory / Brainstorming  
 **Scope:** Zstore / private builds (Play Store `release` remains 100% offline/no-internet)
 
+**First milestone:** Store a real ToastLift export on the private host, query it, and recover an earlier version. The first interactive client would be a desktop browser dashboard. Agent access and phone commands can follow once the data is trustworthy.
+
 ---
 
 ## 1. Background & Problem Statement
@@ -19,7 +21,7 @@ The architecture should natively support a frictionless two-turn coaching loop o
 
 - **Turn 1 (Analysis):**
   - *User:* "Pull my latest workout history and see where I can improve."
-  - *Agent:* Reads a fresh full export directly from the sync service (no JSON file left behind on phone storage), analyzes trends/volume/progression, and suggests concrete adjustments.
+  - *Agent:* Checks when the latest snapshot was exported, reads the relevant training history from the host, and suggests concrete adjustments. If the last workout hasn't synced, it says which session the analysis covers.
 - **Turn 2 (Action):**
   - *User:* "Create a template for tomorrow in Exercise Templates mode targeting those recommendations."
   - *Agent:* Pushes the new template payload using the existing `TemplateApiService` schema (`upsert_template`, `set_default`, etc.) so it lands cleanly in ToastLift.
@@ -30,17 +32,38 @@ The architecture should natively support a frictionless two-turn coaching loop o
 
 ### Option 1: Two-Way Tailscale Sync Inbox (Event-Driven Push + Pull-on-Open)
 
-Run a small authenticated sync inbox alongside Zstore on the private Tailscale host (`llm-sandbox-android`, reachable over Tailscale on both 5G and Wi-Fi).
+Run a small authenticated service on a private Tailscale host such as `llm-sandbox-android`. The phone remains the source of truth. The host stores recoverable copies and serves read-only queries even when the phone is offline. All endpoints below are proposed.
 
-- **Phone → Server (Event-Driven Snapshot Upload):**
-  - Workout history only changes while ToastLift is already open in the foreground.
-  - When the user taps **Finish Workout**, edits/creates a template, or adds a custom exercise, ToastLift runs its existing personal-data exporter **in memory**, gzips the payload (~150–250 KB), and sends a single `PUT /v1/snapshot` over Tailscale—never writing a JSON file to phone storage.
-  - If offline (e.g., gym basement), a one-shot Android `WorkManager` job (`NetworkType.CONNECTED`) delivers the upload automatically once connectivity returns.
-- **Server → Phone (Queued Command Ops):**
-  - The agent sends `POST /v1/ops` with the exact same JSON format already handled by `TemplateApiService`.
-  - When ToastLift opens (`onResume`)—or opportunistically during a Doze-friendly `WorkManager` window—it executes `GET /v1/ops/pending`, applies each op through `TemplateApiService`, refreshes the UI live, and reports results via `POST /v1/ops/{id}/ack`.
-- **Battery impact:** **0.00% idle drain** (zero background services, zero wake locks, zero open sockets while closed).
-- **Privacy & dependencies:** Zero Google/Firebase dependencies; 100% private on the tailnet.
+#### Host data layer and versioned backups
+
+1. **Ingest.** Start with an existing [personal-data export](../../app/src/main/java/dev/toastlabs/toastlift/data/UserRepository.kt) so the host can be tested before changing Android. Use the same validation for file imports and `PUT /v1/snapshot`. Check the backup kind, supported `schema_version` (currently 10), and required records before accepting a snapshot.
+2. **Preserve.** Keep the original export as an immutable, compressed backup with a checksum. Record its source device, `exported_at_utc`, host receipt time, and a host-assigned `snapshot_version`. This version identifies a specific export independently of the Android schema version.
+3. **Publish.** Build queryable workout, exercise, set, and template records from that export. Each export contains cumulative history, so never add the totals from consecutive exports together. Switch the latest pointer only after the backup and derived records are durable. Duplicate, invalid, or out-of-order uploads must never replace newer data. For manual imports, use the checksum to detect duplicates and keep older or ambiguously dated exports as historical copies.
+4. **Read.** Serve snapshot metadata, training summaries, exercise trends, and session details. Return the version and export time with each response. Let the browser pin a version so a new upload can't change the numbers halfway through a comparison. The host can rebuild these views from the preserved export.
+
+Keep the latest good copy and a bounded history of prior versions, encrypted at rest. Give the owner a way to list, verify, download, and explicitly delete retained backups. Test an older copy with ToastLift's existing restore flow in an isolated database. A second copy in the same host directory won't protect against losing the host.
+
+#### Phone uploads and host events
+
+On **Finish Workout**, a template edit, or a custom exercise change, export in memory, gzip, and upload over Tailscale. If offline, use `WorkManager` to retry when connected. Track a monotonically increasing source revision per device so a late retry can't move the latest pointer backwards. If several offline edits collapse into one export, only the uploaded state is recoverable.
+
+Record an `event_type` such as `workout_finished` or `template_changed` with the upload. After a successful commit, publish a host event with a stable event ID and `snapshot_version`. Later, server-side subscriptions could refresh a dashboard or trigger an analysis once per event without polling the phone. Subscribers can request the records they have permission to read. No agent or external webhook is required for backups.
+
+#### Queued commands and safeguards (later)
+
+Wrap the existing [TemplateApiService payload](../ADB_TEMPLATE_API.md) in a command envelope for `POST /v1/ops`. On app resume or an opportunistic work window, the phone calls `GET /v1/ops/pending`, validates each command against local state, applies eligible operations, refreshes the UI, and reports results via `POST /v1/ops/{id}/ack`.
+
+| Field or control | Behavior |
+| --- | --- |
+| `capabilities` | Advertise the operations supported by the installed build and allowed for the caller. |
+| Scoped permissions | Separate upload, analytics read, backup access, template edits, and destructive operations. A dashboard session gets analytics read only. |
+| `expected_version` | Identify the snapshot used to prepare a change. Check for a newer host snapshot and unsynced phone edits before applying it. Return a conflict if stale. |
+| `idempotency_key` | Deduplicate retries at the host and phone. If an acknowledgment is lost, return the recorded outcome without reapplying the operation. |
+| `expires_at` | Skip expired commands, including a workout change intended for yesterday. |
+| `dry_run` | Preview the exercise diff and affected days without writing. Recheck the version when applying an approved change. |
+| Command audit history | Record caller, operation, target, version, timestamps, and outcome, including rejected or expired requests. Keep credentials and full exports out of logs. |
+
+This design needs no persistent phone listener or Firebase dependency. Measure upload and retry costs on device.
 
 ### Option 2: Tailscale Sync Inbox + "Doorbell" Wakeup (FCM or UnifiedPush / `ntfy`)
 
@@ -74,7 +97,7 @@ Extends Option 1 using the **doorbell pattern** (used by Signal/Matrix) so the a
 | Turn 1: Agent pulls latest history without phone JSON file | **Yes** (instant from last workout-finish upload) | **Yes** (+ on-demand live export while locked) | No |
 | Turn 2: Template ready when opening ToastLift | **Yes** (~50 ms on `onResume`) | **Yes** (already applied before opening) | Yes (manual tap) |
 | Turn 2: Immediate "applied" ACK while phone is locked | No (ACKs on next open / WorkManager) | **Yes** (~500 ms round-trip on 5G) | No |
-| Idle battery cost | **0.00%** | **~0%** (FCM) / **~1–2%/day** (`ntfy`) | **0.00%** |
+| Idle battery considerations | No persistent listener. Uploads and retries use power. | Depends on push transport | No persistent listener |
 | Works on cellular 5G (no Wi-Fi / no ADB) | **Yes** | **Yes** | **Yes** |
 | Zero Google / Firebase dependencies | **Yes** | `ntfy`: **Yes** / FCM: No | **Yes** |
 
@@ -82,12 +105,25 @@ Extends Option 1 using the **doorbell pattern** (used by Signal/Matrix) so the a
 
 ## 4. Recommendation (Phased Approach)
 
-1. **Phase 1 — Build Option 1 (Two-Way Tailscale Event-Driven Sync Inbox):**
-   - Solves ~95% of the agent-forward workflow with **0% idle battery cost**, **zero Google/Firebase dependencies**, and **works anywhere on 5G or Wi-Fi**.
-   - Reuses **100% of `TemplateApiService`** (`upsert_template`, `set_default`, `list_templates`, `archive_template`, `delete_template`) and ToastLift's existing in-memory personal-data exporter.
-   - Keeps Play `release` builds 100% offline/untouched by gating sync strictly to `zstore` and `debug`.
-2. **Phase 2 — Optional Doorbell Bolt-On (Only if Needed):**
-   - Because Phase 1 already defines the complete Tailscale REST contract (`PUT /v1/snapshot`, `GET /v1/ops/pending`, `POST /v1/ops/{id}/ack`), adding a **UnifiedPush/`ntfy`** or **Zstore-only FCM** doorbell later requires zero changes to the sync protocol—it only triggers the existing sync worker immediately instead of waiting for `onResume`.
+### Phase 1 — Host data layer and automated versioned backups
+
+**Build the host first.** Import two successive exports, verify that the latest session and set counts agree with the phone, and restore the earlier version in isolation. Repeat the import with a duplicate, a delayed older export, and a damaged file. The latest good snapshot and its totals should survive all three cases.
+
+**Automated versioned backups** are useful even when no agent is running. Once local import and recovery work, connect the `zstore` and `debug` upload path. Verify that an offline workout reaches the host after reconnection, survives a host restart, and leaves the previous version recoverable. Keep Play `release` offline. Provide Make targets for host startup, import, status, and restore verification when implementing this phase.
+
+### First client — A focused desktop dashboard
+
+Use the extra width of a desktop browser to explore **what changed and which sessions explain it**. Start with one read-only page on the tailnet. Show the latest completed workout and last export time at the top.
+
+- **Overview.** Show completed workouts and completed sets by week. Choose 4 weeks, 12 weeks, or a custom range and compare with the previous equal period. Flag partial weeks.
+- **Explore.** Select a week to filter the exercise table. Choose a lift to chart its progression across the full range, highlighting the selected week. Keep location, template, and scheduled day filters visible.
+- **Inspect.** Click a chart point to open the underlying session alongside the trend. Pin a second session to compare recommended and actual reps and loads set by set, plus last-set effort where recorded. Preserve the filters when closing the detail pane.
+
+For example, if the set count for Pull Day drops, select that week and check whether you logged fewer sessions, completed fewer sets per session, or swapped exercises. Follow the [existing progress rules](../EXERCISE_TEMPLATES.md) for comparable sessions, assistance, and recorded units. Show gaps in the data explicitly. Leave template editing, chat, and a configurable widget builder out of the first dashboard.
+
+### Later — Two-way sync and optional wakeups
+
+Add command delivery and event subscribers once the read path is reliable. Consider a doorbell only if waiting for the next app open causes a concrete problem. The doorbell would trigger the same sync worker.
 
 ---
 
@@ -96,4 +132,5 @@ Extends Option 1 using the **doorbell pattern** (used by Signal/Matrix) so the a
 - **Sync server hosting:** Co-locate as a small authenticated service alongside Zstore inside `llm-sandbox-android`, or run as a dedicated standalone Tailscale service?
 - **Auth model:** Device-scoped bearer token stored in Android encrypted prefs (configured once on Zstore builds, similar to Gemini API key persistence) plus Tailscale peer identity check?
 - **Snapshot cadence:** Upload on **Finish Workout + template/custom-exercise mutations** only, or also offer a manual "Sync now" button in Developer/Zstore settings?
-- **Locked-screen ACK priority:** Is instant ACK while ToastLift is closed important enough to justify running a self-hosted `ntfy` UnifiedPush distributor in Phase 2, or is `onResume` drain sufficient?
+- **Backup retention:** How long should prior versions survive, where should an independent encrypted copy live, and what should a phone-side data deletion do to retained copies?
+- **Locked-screen ACK priority:** Is instant ACK while ToastLift is closed important enough to justify running a self-hosted `ntfy` UnifiedPush distributor, or is `onResume` drain sufficient?
