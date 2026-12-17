@@ -51,6 +51,15 @@ help:
 	@echo "  make simulate EXPORT=path [FOLLOWUP=path] - Private six-month PPL replay and backtest"
 	@echo "  make backtest RUN=name EXPORT=old FOLLOWUP=new - Score an existing forecast"
 	@echo "  make test-replay                  - Check replay metrics and temporal boundaries"
+	@echo "  make sync-init                    - Initialize Option 1 host data layer, encryption key, and scoped tokens"
+	@echo "  make sync-start / sync-stop       - Start or stop the authenticated host sync service"
+	@echo "  make sync-status                  - Show host latest snapshot, retention, mirror, and integrity status"
+	@echo "  make sync-import EXPORT=path      - Validate, encrypt, store, and index a local ToastLift export"
+	@echo "  make sync-verify [VERSION=N]      - Verify cryptographic, schema, derived DB, and mirror backup integrity"
+	@echo "  make sync-prune                   - Apply bounded backup retention policy (always preserves latest)"
+	@echo "  make sync-rebuild                 - Rebuild queryable training tables from preserved encrypted backups"
+	@echo "  make sync-verify-restore [VERSION=N] - Restore a host backup in an isolated ToastLift database"
+	@echo "  make test-sync                    - Run host data layer, backup, API, and isolated-DB recovery tests"
 	@echo "  make live-ai-smoke-test           - Run live Gemini/OpenCode custom exercise AI smoke tests and print outputs"
 	@echo "  make lint                         - Run Android lint for debug"
 	@echo "  make build-debug                  - Build debug APK"
@@ -567,3 +576,108 @@ zstore-draft: ship-apk
 .PHONY: zstore-canary zstore-stable
 zstore-canary zstore-stable:
 	scripts/publish_zstore.sh $(@:zstore-%=%)
+
+# ── Option 1: Host Data Layer & Automated Versioned Backups ──────────────────
+SYNC_HOST ?= 127.0.0.1
+SYNC_PORT ?= 8390
+SYNC_STATE_DIR ?= $(HOME)/.local/state/toastlift-sync
+SYNC_KEY_FILE ?= $(HOME)/.config/toastlift-sync/master.key
+SYNC_MIRROR_DIR ?=
+SYNC_DEVICE ?= manual-import
+SYNC_EVENT ?= manual_import
+VERSION ?=
+SYNC_CLI := PYTHONPATH=$(CURDIR)/sync-host python3 -m toastlift_sync
+SYNC_ENV := TOASTLIFT_SYNC_STATE_DIR="$(SYNC_STATE_DIR)" TOASTLIFT_SYNC_KEY_FILE="$(SYNC_KEY_FILE)" TOASTLIFT_SYNC_MIRROR_DIR="$(SYNC_MIRROR_DIR)" TOASTLIFT_SYNC_HOST="$(SYNC_HOST)" TOASTLIFT_SYNC_PORT="$(SYNC_PORT)"
+
+.PHONY: sync-init sync-start sync-stop sync-status sync-import sync-verify sync-prune sync-rebuild sync-verify-restore test-sync
+
+sync-init:
+	@set -eu; umask 077; $(SYNC_ENV) $(SYNC_CLI) init
+
+sync-start: sync-init
+	@set -euo pipefail; umask 077; \
+	pid_file="$(SYNC_STATE_DIR)/sync-host.pid"; \
+	log_file="$(SYNC_STATE_DIR)/sync-host.log"; \
+	if [[ -f "$$pid_file" ]] && kill -0 "$$(cat "$$pid_file")" 2>/dev/null; then \
+		echo "toastlift-sync already running (pid $$(cat "$$pid_file")) on http://$(SYNC_HOST):$(SYNC_PORT)"; \
+		exit 0; \
+	fi; \
+	nohup env $(SYNC_ENV) $(SYNC_CLI) serve --host "$(SYNC_HOST)" --port "$(SYNC_PORT)" >> "$$log_file" 2>&1 </dev/null & \
+	pid=$$!; \
+	echo "$$pid" > "$$pid_file"; \
+	for _ in $$(seq 1 20); do \
+		if curl -fsS --connect-timeout 2 --max-time 3 "http://$(SYNC_HOST):$(SYNC_PORT)/v1/health" >/dev/null 2>&1; then \
+			echo "toastlift-sync started (pid $$pid) on http://$(SYNC_HOST):$(SYNC_PORT)"; \
+			exit 0; \
+		fi; \
+		sleep 0.2; \
+	done; \
+	echo "toastlift-sync failed to become healthy; check $$log_file" >&2; \
+	exit 1
+
+sync-stop:
+	@set -eu; \
+	pid_file="$(SYNC_STATE_DIR)/sync-host.pid"; \
+	if [[ ! -f "$$pid_file" ]]; then \
+		echo "toastlift-sync is not running (no pid file at $$pid_file)"; \
+		exit 0; \
+	fi; \
+	pid="$$(cat "$$pid_file")"; \
+	if kill -0 "$$pid" 2>/dev/null; then \
+		kill "$$pid"; \
+		for _ in $$(seq 1 20); do \
+			kill -0 "$$pid" 2>/dev/null || break; \
+			sleep 0.2; \
+		done; \
+		if kill -0 "$$pid" 2>/dev/null; then \
+			echo "toastlift-sync (pid $$pid) did not exit after SIGTERM" >&2; \
+			exit 1; \
+		fi; \
+		echo "toastlift-sync stopped (pid $$pid)"; \
+	else \
+		echo "toastlift-sync pid $$pid was not running"; \
+	fi; \
+	rm -f "$$pid_file"
+
+sync-status:
+	@set -eu; umask 077; \
+	$(SYNC_ENV) $(SYNC_CLI) status; \
+	if curl -fsS --connect-timeout 2 --max-time 3 "http://$(SYNC_HOST):$(SYNC_PORT)/v1/health" >/dev/null 2>&1; then \
+		echo "Service: RUNNING at http://$(SYNC_HOST):$(SYNC_PORT)"; \
+	else \
+		echo "Service: STOPPED (start with 'make sync-start')"; \
+	fi
+
+sync-import:
+	@set -eu; umask 077; \
+	[[ -n "$(EXPORT)" && -f "$(EXPORT)" ]] || { echo "Use make sync-import EXPORT=path/to/backup.json [SYNC_DEVICE=name]"; exit 1; }; \
+	$(SYNC_ENV) $(SYNC_CLI) import "$(EXPORT)" --device "$(SYNC_DEVICE)" --event-type "$(SYNC_EVENT)"
+
+sync-verify:
+	@set -eu; umask 077; \
+	if [[ -n "$(VERSION)" ]]; then \
+		$(SYNC_ENV) $(SYNC_CLI) verify --version "$(VERSION)"; \
+	else \
+		$(SYNC_ENV) $(SYNC_CLI) verify; \
+	fi
+
+sync-prune:
+	@set -eu; umask 077; $(SYNC_ENV) $(SYNC_CLI) prune
+
+sync-rebuild:
+	@set -eu; umask 077; $(SYNC_ENV) $(SYNC_CLI) rebuild
+
+sync-verify-restore:
+	@set -eu; umask 077; \
+	if [[ -n "$(VERSION)" ]]; then \
+		$(SYNC_ENV) python3 sync-host/scripts/verify_restore.py --version "$(VERSION)"; \
+	else \
+		$(SYNC_ENV) python3 sync-host/scripts/verify_restore.py; \
+	fi
+
+test-sync:
+	@set -eu; umask 077; \
+	cd sync-host && python3 -m unittest discover -s tests -v; \
+	cd "$(CURDIR)" && $(GRADLE) --no-watch-fs :app:testDebugUnitTest --tests '*BackupRecoveryVerificationTest.earlierSnapshotRestoresCleanlyIntoIsolatedDatabase' --tests '*HostSnapshotSyncClientTest'; \
+	python3 sync-host/scripts/verify_restore.py --self-test
+

@@ -2339,6 +2339,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
 
     fun onAppOpened() {
         refreshDailyCoachMessage()
+        container.hostSnapshotSyncClient.enqueuePendingDrainIfNeeded()
     }
 
     fun refreshAll() {
@@ -2914,6 +2915,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
         cancelRestTimer()
         viewModelScope.launch(Dispatchers.IO) {
             exerciseTemplates.flushEdits()
+            container.hostSnapshotSyncClient.cancelPendingOnLocalDelete()
             container.geminiSearchCredentials.clear()
             container.userRepository.deleteAllPersonalData()
             container.customExerciseRepository.deleteAllCustomExercisesAndSnapshot()
@@ -4141,6 +4143,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
                     exercises = uiState.manualWorkoutItems,
                 )
             }
+            container.hostSnapshotSyncClient.enqueueUpload("template_changed")
             refreshAll()
             uiState = uiState.copy(
                 message = if (editingTemplateId != null) "Template updated." else "Manual template saved.",
@@ -4156,6 +4159,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
                 origin = "generated",
                 exercises = workout.exercises,
             )
+            container.hostSnapshotSyncClient.enqueueUpload("template_changed")
             refreshAll()
             uiState = uiState.copy(message = "Generated workout saved as a template.")
         }
@@ -4702,6 +4706,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
     fun deleteTemplate(templateId: Long) {
         viewModelScope.launch(Dispatchers.IO) {
             container.workoutRepository.deleteTemplate(templateId)
+            container.hostSnapshotSyncClient.enqueueUpload("template_changed")
             val clearBuilderEdit = uiState.editingTemplateId == templateId
             val clearTodayEdit = uiState.todayEditingTemplateId == templateId
             refreshAll()
@@ -5592,6 +5597,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
             runCatching {
                 container.customExerciseRepository.saveCustomExercise(current)
             }.onSuccess { saved ->
+                container.hostSnapshotSyncClient.enqueueUpload("custom_exercise_changed")
                 if (destination == CustomExerciseDestination.Library) {
                     finishLibraryCustomExerciseSave(saved)
                 } else {
@@ -5655,6 +5661,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
             )
             if (workoutId != null) {
                 container.workoutRepository.linkEarnedBountyCardsToWorkout(session.startedAtUtc, workoutId)
+                container.hostSnapshotSyncClient.enqueueUpload("workout_finished")
             }
             container.workoutRepository.clearActiveSession()
             syncActiveWorkoutNotification(null)

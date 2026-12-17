@@ -806,7 +806,10 @@ internal fun seedTemplateRevisionsFromSnapshots(
     return template.copy(revisions = byRev.values.sortedBy { it.revision })
 }
 
-internal class ExerciseTemplateStore(private val database: ToastLiftDatabase) {
+internal class ExerciseTemplateStore(
+    private val database: ToastLiftDatabase,
+    private val onMutated: () -> Unit = {},
+) {
     private val _externalChanges = MutableSharedFlow<TemplateScope>(extraBufferCapacity = 16)
     val externalChanges: SharedFlow<TemplateScope> = _externalChanges.asSharedFlow()
 
@@ -842,6 +845,8 @@ internal class ExerciseTemplateStore(private val database: ToastLiftDatabase) {
 
     fun <T> mutate(scope: TemplateScope, transform: (TemplateShelf) -> Pair<TemplateShelf, T>): T {
         val db = database.open()
+        var committed = false
+        val outcome: T
         db.beginTransaction()
         try {
             val raw = read(db, scope.key)
@@ -862,10 +867,15 @@ internal class ExerciseTemplateStore(private val database: ToastLiftDatabase) {
             val (next, result) = transform(current)
             write(db, scope.key, next.json())
             db.setTransactionSuccessful()
-            return result
+            committed = true
+            outcome = result
         } finally {
             db.endTransaction()
         }
+        if (committed) {
+            onMutated()
+        }
+        return outcome
     }
 
     fun preferTemplates(): Boolean = read(database.open(), "settings")?.optBoolean("prefer") == true
