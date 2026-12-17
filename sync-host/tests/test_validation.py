@@ -46,6 +46,26 @@ class ValidationTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             validate_export_bytes(b'{"app":"ToastLift","v":NaN}')
 
+    def test_android_confirmed_search_alias_survives_gzip_upload(self) -> None:
+        doc = make_export()
+        alias = {
+            "exercise_id": 1,
+            "synonym_name": "Bench",
+            "synonym_name_normalized": "bench",
+            "synonym_type": "custom",
+            "source": "user_confirmed_ai_search",
+            "confidence_score": 1.0,
+            "created_at_utc": "2026-12-01T12:34:56Z",
+        }
+        doc["personal_data"]["user_confirmed_exercise_aliases"] = [alias]
+        for case in ("exported", "implicit"):
+            with self.subTest(case=case):
+                if case == "implicit":
+                    del alias["source"]
+                raw = to_json_bytes(doc)
+                parsed = validate_export_bytes(gzip.compress(raw), content_encoding="gzip")
+                self.assertEqual(parsed.raw_bytes, raw)
+
     def test_validates_aliases_and_exercise_template_scopes(self) -> None:
         bad_alias = make_export()
         bad_alias["personal_data"]["user_confirmed_exercise_aliases"] = [
