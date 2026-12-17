@@ -15,7 +15,8 @@ APP_NAME = "ToastLift"
 BACKUP_KIND = "full_personal_data_backup"
 MIN_SCHEMA_VERSION = 1
 MAX_SCHEMA_VERSION = 10
-USER_CONFIRMED_SYNONYM_SOURCE = "user_confirmed"
+# CatalogRepository.kt writes this value and PersonalDataImporter requires it.
+USER_CONFIRMED_SYNONYM_SOURCE = "user_confirmed_ai_search"
 MAX_DECOMPRESSED_BYTES = 64 * 1024 * 1024  # 64 MiB safety limit
 GZIP_MAGIC = b"\x1f\x8b"
 
@@ -205,7 +206,7 @@ def _validate_exercise_templates(raw: Any) -> int:
 def _validate_aliases(aliases: list[dict[str, Any]]) -> None:
     """Match PersonalDataImporter.importUserConfirmedExerciseAliases validation."""
     for idx, alias in enumerate(aliases):
-        source = alias.get("source")
+        source = alias.get("source", USER_CONFIRMED_SYNONYM_SOURCE)
         if source != USER_CONFIRMED_SYNONYM_SOURCE:
             raise ValidationError(
                 f"personal_data.user_confirmed_exercise_aliases[{idx}] has unsupported source {source!r}."
