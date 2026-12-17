@@ -98,7 +98,21 @@ val hasPlayUploadSigning = listOf(
 android {
     namespace = "dev.toastlabs.toastlift"
     compileSdk = 36
-    testOptions.unitTests.isIncludeAndroidResources = true
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        unitTests.all {
+            it.systemProperty(
+                "robolectric.dependency.repo.url",
+                System.getProperty("robolectric.dependency.repo.url")
+                    ?: "https://maven-central.storage-download.googleapis.com/maven2",
+            )
+            it.systemProperty(
+                "robolectric.dependency.repo.id",
+                System.getProperty("robolectric.dependency.repo.id")
+                    ?: "google-maven-central",
+            )
+        }
+    }
 
     defaultConfig {
         applicationId = "dev.toastlabs.toastlift"
