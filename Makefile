@@ -606,7 +606,7 @@ sync-start: sync-init
 	pid=$$!; \
 	echo "$$pid" > "$$pid_file"; \
 	for _ in $$(seq 1 20); do \
-		if curl -fsS "http://$(SYNC_HOST):$(SYNC_PORT)/v1/health" >/dev/null 2>&1; then \
+		if curl -fsS --connect-timeout 2 --max-time 3 "http://$(SYNC_HOST):$(SYNC_PORT)/v1/health" >/dev/null 2>&1; then \
 			echo "toastlift-sync started (pid $$pid) on http://$(SYNC_HOST):$(SYNC_PORT)"; \
 			exit 0; \
 		fi; \
@@ -629,6 +629,10 @@ sync-stop:
 			kill -0 "$$pid" 2>/dev/null || break; \
 			sleep 0.2; \
 		done; \
+		if kill -0 "$$pid" 2>/dev/null; then \
+			echo "toastlift-sync (pid $$pid) did not exit after SIGTERM" >&2; \
+			exit 1; \
+		fi; \
 		echo "toastlift-sync stopped (pid $$pid)"; \
 	else \
 		echo "toastlift-sync pid $$pid was not running"; \
@@ -638,7 +642,7 @@ sync-stop:
 sync-status:
 	@set -eu; umask 077; \
 	$(SYNC_ENV) $(SYNC_CLI) status; \
-	if curl -fsS "http://$(SYNC_HOST):$(SYNC_PORT)/v1/health" >/dev/null 2>&1; then \
+	if curl -fsS --connect-timeout 2 --max-time 3 "http://$(SYNC_HOST):$(SYNC_PORT)/v1/health" >/dev/null 2>&1; then \
 		echo "Service: RUNNING at http://$(SYNC_HOST):$(SYNC_PORT)"; \
 	else \
 		echo "Service: STOPPED (start with 'make sync-start')"; \
@@ -674,6 +678,6 @@ sync-verify-restore:
 test-sync:
 	@set -eu; umask 077; \
 	cd sync-host && python3 -m unittest discover -s tests -v; \
-	cd "$(CURDIR)" && $(GRADLE) --no-watch-fs :app:testDebugUnitTest --tests '*BackupRecoveryVerificationTest.earlierSnapshotRestoresCleanlyIntoIsolatedDatabase'; \
+	cd "$(CURDIR)" && $(GRADLE) --no-watch-fs :app:testDebugUnitTest --tests '*BackupRecoveryVerificationTest.earlierSnapshotRestoresCleanlyIntoIsolatedDatabase' --tests '*HostSnapshotSyncClientTest'; \
 	python3 sync-host/scripts/verify_restore.py --self-test
 

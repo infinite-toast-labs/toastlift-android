@@ -9,5 +9,11 @@
             android:authorities="${applicationId}.template_api"
             android:exported="true"
             tools:ignore="ExportedContentProvider" />
+
+        <!-- Network-constrained offline retry job for private host backups (debug/zstore only). -->
+        <service
+            android:name="dev.toastlabs.toastlift.data.HostSyncRetryJobService"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="false" />
     </application>
 </manifest>

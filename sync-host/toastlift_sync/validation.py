@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 import gzip
 import io
 import json
+import re
 from typing import Any, Optional
 
 
@@ -42,14 +43,27 @@ class ValidatedExport:
     exercise_templates_count: int
 
 
+_FRACTION_RE = re.compile(r"^(.+T\d{2}:\d{2}:\d{2})\.(\d+)([Zz]|[+-]\d{2}:?\d{2})$")
+
+
 def parse_utc_timestamp(value: Any) -> Optional[tuple[str, int]]:
-    """Parse an ISO-8601 timestamp with explicit timezone into (normalized_iso_z, epoch_us)."""
+    """Parse an ISO-8601 timestamp (including nanosecond precision) with explicit timezone into (normalized_iso_z, epoch_us)."""
     if not isinstance(value, str):
         return None
     raw = value.strip()
     if not raw:
         return None
-    candidate = raw[:-1] + "+00:00" if raw.endswith(("Z", "z")) else raw
+    m = _FRACTION_RE.match(raw)
+    if m:
+        prefix, frac, tz_part = m.group(1), m.group(2), m.group(3)
+        # Normalize 1..9 fractional digits (e.g. Android/Java Instant nanoseconds) to 6 microsecond digits for Python 3.10.
+        frac_us = (frac[:6]).ljust(6, "0")
+        tz_norm = "+00:00" if tz_part in ("Z", "z") else tz_part
+        if len(tz_norm) == 5 and tz_norm[0] in ("+", "-"):
+            tz_norm = f"{tz_norm[:3]}:{tz_norm[3:]}"
+        candidate = f"{prefix}.{frac_us}{tz_norm}"
+    else:
+        candidate = raw[:-1] + "+00:00" if raw.endswith(("Z", "z")) else raw
     try:
         dt = datetime.fromisoformat(candidate)
     except ValueError:

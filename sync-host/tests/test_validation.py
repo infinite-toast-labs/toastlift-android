@@ -71,5 +71,14 @@ class ValidationTests(unittest.TestCase):
         self.assertIsNone(validated.exported_at_utc)
 
 
+
+    def test_parses_nanosecond_java_instant_timestamps(self) -> None:
+        doc = make_export(exported_at_utc="2026-12-17T00:08:55.123456789Z")
+        validated = validate_export_bytes(to_json_bytes(doc))
+        self.assertFalse(validated.exported_at_ambiguous)
+        self.assertEqual(validated.exported_at_utc, "2026-12-17T00:08:55.123456Z")
+        self.assertIsNotNone(validated.exported_at_epoch_us)
+
+
 if __name__ == "__main__":
     unittest.main()

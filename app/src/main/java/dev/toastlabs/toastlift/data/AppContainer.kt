@@ -22,7 +22,11 @@ class AppContainer(
         databaseFileOverride = dataEnvironment.databaseFile,
     )
 
-    internal val exerciseTemplates = ExerciseTemplateStore(toastLiftDatabase)
+    internal val hostSyncCredentials = HostSyncCredentialsStore(context.applicationContext)
+    internal val exerciseTemplates = ExerciseTemplateStore(
+        database = toastLiftDatabase,
+        onMutated = { hostSnapshotSyncClient.enqueueUpload("template_changed") },
+    )
     val catalogRepository = CatalogRepository(toastLiftDatabase)
     internal val geminiSearchCredentials = GeminiSearchCredentials(context.applicationContext)
     internal val exerciseDescriptionService = if (BuildConfig.BUILD_TYPE == "zstore") {
@@ -61,6 +65,18 @@ class AppContainer(
         },
     )
     val personalDataImporter = PersonalDataImporter(toastLiftDatabase, customExerciseRepository)
+    internal val hostSnapshotSyncClient: HostSnapshotSyncClient by lazy {
+        HostSnapshotSyncClient(
+            credentials = hostSyncCredentials,
+            exportPayload = {
+                userRepository.exportPersonalDataJson(
+                    customExercises = customExerciseRepository.exportCustomExercisesJson(),
+                )
+            },
+            hasProfile = { userRepository.loadProfile() != null },
+            retryScheduler = JobSchedulerHostSyncRetryScheduler(context.applicationContext),
+        )
+    }
     internal val exerciseDiscoveryService = ExerciseDiscoveryService()
     internal val exerciseAiSearchService = if (BuildConfig.BUILD_TYPE == "zstore") {
         ExerciseAiSearchService(object : ExerciseAiSearchRemoteGenerator {

@@ -7,6 +7,12 @@ import json
 from pathlib import Path
 import shutil
 import tempfile
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
 import threading
 import unittest
 from urllib.error import HTTPError
@@ -164,6 +170,59 @@ class HttpApiTests(unittest.TestCase):
         status, _, dl_after = self._request("GET", "/v1/backups/1/download", token=admin_tok)
         self.assertEqual(status, 200)
         self.assertEqual(dl_after, exp1)
+
+
+
+    def test_cli_serve_exits_cleanly_on_sigterm(self) -> None:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "toastlift_sync",
+                "--state-dir",
+                str(self.tmp / "sigterm-state"),
+                "--key-file",
+                str(self.tmp / "sigterm-cfg" / "master.key"),
+                "serve",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(port),
+                "--no-periodic-verify",
+            ],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            deadline = time.monotonic() + 5.0
+            healthy = False
+            while time.monotonic() < deadline:
+                try:
+                    with urlopen(f"http://127.0.0.1:{port}/v1/health", timeout=1) as resp:
+                        if resp.status == 200:
+                            healthy = True
+                            break
+                except Exception:
+                    time.sleep(0.1)
+            self.assertTrue(healthy, "CLI serve failed to become healthy")
+            proc.send_signal(signal.SIGTERM)
+            exit_code = proc.wait(timeout=5)
+            self.assertEqual(exit_code, 0)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+            if proc.stdout:
+                proc.stdout.close()
+            if proc.stderr:
+                proc.stderr.close()
 
 
 if __name__ == "__main__":

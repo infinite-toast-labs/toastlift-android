@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import signal
 import sys
+import threading
 from typing import Any, Optional
 
 from .analytics import TrainingQueryService
@@ -58,9 +59,14 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     server = create_server(config, start_verifier_thread=not args.no_periodic_verify)
     TokenManager(server.store).ensure_default_tokens()
 
+    shutdown_started = threading.Event()
+
     def _handle_signal(signum: int, _frame: Any) -> None:
+        if shutdown_started.is_set():
+            return
+        shutdown_started.set()
         sys.stderr.write(f"[toastlift-sync] received signal {signum}, shutting down...\n")
-        server.shutdown()
+        threading.Thread(target=server.shutdown, name="toastlift-sync-shutdown", daemon=True).start()
 
     signal.signal(signal.SIGINT, _handle_signal)
     signal.signal(signal.SIGTERM, _handle_signal)

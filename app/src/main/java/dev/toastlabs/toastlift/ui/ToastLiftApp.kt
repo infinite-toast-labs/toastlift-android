@@ -6305,6 +6305,83 @@ private fun exerciseDiscoveryAngleLabel(angle: String): String {
  * caller so each surface keeps its existing card style and tap targets.
  */
 @Composable
+private fun HostSyncConfigDialog(
+    status: dev.toastlabs.toastlift.data.HostSyncStatusSnapshot,
+    onDismiss: () -> Unit,
+    onSave: (String, String) -> Unit,
+    onClear: () -> Unit,
+) {
+    var urlInput by remember(status) { mutableStateOf(status.serverUrl.orEmpty()) }
+    var tokenInput by remember { mutableStateOf("") }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Private Backup Sync") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Automatically uploads gzipped personal-data backups to your private sync host on workout finish, template edits, and custom exercise changes.",
+                )
+                Text(
+                    text = if (status.configured) {
+                        "Device ID: ${status.deviceId} · Saved token (${status.tokenSuffix}). Enter a new token to replace it."
+                    } else {
+                        "Device ID: ${status.deviceId} · Not configured yet."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = urlInput,
+                    onValueChange = {
+                        urlInput = it
+                        errorMessage = null
+                    },
+                    label = { Text("Sync host URL") },
+                    placeholder = { Text("https://sync.tailnet.ts.net") },
+                    singleLine = true,
+                )
+                OutlinedTextField(
+                    value = tokenInput,
+                    onValueChange = {
+                        tokenInput = it
+                        errorMessage = null
+                    },
+                    label = { Text(if (status.configured) "New upload bearer token" else "Upload bearer token") },
+                    singleLine = true,
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                )
+                errorMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val result = runCatching {
+                        dev.toastlabs.toastlift.data.HostSyncCredentialsStore.normalizeServerUrl(urlInput)
+                        require(tokenInput.isNotBlank()) { "Enter an upload bearer token." }
+                    }
+                    if (result.isSuccess) {
+                        onSave(urlInput, tokenInput)
+                    } else {
+                        errorMessage = result.exceptionOrNull()?.message ?: "Invalid sync configuration."
+                    }
+                },
+                enabled = urlInput.isNotBlank() && tokenInput.isNotBlank(),
+            ) { Text("Save") }
+        },
+        dismissButton = {
+            Row {
+                if (status.configured) {
+                    TextButton(onClick = onClear) { Text("Remove") }
+                }
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        },
+    )
+}
+
+@Composable
 private fun GeminiApiKeyDialog(
     credentials: dev.toastlabs.toastlift.data.GeminiSearchCredentials,
     description: String,
@@ -11471,6 +11548,103 @@ private fun ProfileEditor(
                         showProfileKeyDialog = false
                     },
                 )
+            }
+        }
+
+        if (dev.toastlabs.toastlift.data.HostSyncAvailability.isEnabledForBuildType()) {
+            val syncContext = LocalContext.current
+            val syncClient = remember(syncContext) {
+                (syncContext.applicationContext as? dev.toastlabs.toastlift.ToastLiftApplication)
+                    ?.container
+                    ?.hostSnapshotSyncClient
+            }
+            if (syncClient != null) {
+                val syncScope = rememberCoroutineScope()
+                var showSyncDialog by remember { mutableStateOf(false) }
+                var syncBusy by remember { mutableStateOf(false) }
+                var syncBanner by remember { mutableStateOf<String?>(null) }
+                var syncStatus by remember(syncClient) { mutableStateOf(syncClient.statusSnapshot()) }
+                CompactSectionCard(
+                    title = "Private Backup Sync",
+                    subtitle = when {
+                        !syncStatus.configured -> "Set a private host URL and upload token for automated encrypted backups"
+                        syncStatus.pendingEventType != null -> "Sync pending (${syncStatus.pendingEventType}) · will retry automatically when online"
+                        syncStatus.lastSyncedVersion != null -> "Synced v${syncStatus.lastSyncedVersion} (${syncStatus.tokenSuffix ?: ""}) · ${syncStatus.lastSyncedAtUtc ?: ""}"
+                        else -> "Configured for ${syncStatus.serverUrl} (${syncStatus.tokenSuffix ?: ""})"
+                    },
+                ) {
+                    syncStatus.lastError?.let { err ->
+                        Text(
+                            err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    syncBanner?.let { banner ->
+                        Text(
+                            banner,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { showSyncDialog = true },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(if (syncStatus.configured) "Change or remove backup host" else "Configure backup host")
+                    }
+                    if (syncStatus.configured) {
+                        Button(
+                            onClick = {
+                                if (syncBusy) return@Button
+                                syncBusy = true
+                                syncBanner = null
+                                syncScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                    val outcome = syncClient.syncNow("manual_sync")
+                                    val refreshed = syncClient.statusSnapshot()
+                                    val banner = when (outcome) {
+                                        is dev.toastlabs.toastlift.data.HostSyncOutcome.Uploaded ->
+                                            "Uploaded snapshot v${outcome.snapshotVersion} (${outcome.disposition})."
+                                        is dev.toastlabs.toastlift.data.HostSyncOutcome.RetryableFailure ->
+                                            "Offline or unreachable — queued for automatic retry."
+                                        is dev.toastlabs.toastlift.data.HostSyncOutcome.PermanentFailure ->
+                                            outcome.reason
+                                        dev.toastlabs.toastlift.data.HostSyncOutcome.SkippedNoProfile ->
+                                            "Complete profile setup before syncing a backup."
+                                        else -> null
+                                    }
+                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                        syncStatus = refreshed
+                                        syncBanner = banner
+                                        syncBusy = false
+                                    }
+                                }
+                            },
+                            enabled = !syncBusy,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(if (syncBusy) "Syncing..." else "Sync now")
+                        }
+                    }
+                }
+                if (showSyncDialog) {
+                    HostSyncConfigDialog(
+                        status = syncStatus,
+                        onDismiss = { showSyncDialog = false },
+                        onSave = { url, token ->
+                            syncClient.saveConfig(url, token)
+                            syncStatus = syncClient.statusSnapshot()
+                            syncBanner = "Backup host saved."
+                            showSyncDialog = false
+                        },
+                        onClear = {
+                            syncClient.clearConfig()
+                            syncStatus = syncClient.statusSnapshot()
+                            syncBanner = "Backup host removed."
+                            showSyncDialog = false
+                        },
+                    )
+                }
             }
         }
 
