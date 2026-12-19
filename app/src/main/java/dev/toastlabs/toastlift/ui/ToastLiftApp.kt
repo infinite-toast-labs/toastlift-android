@@ -11551,6 +11551,24 @@ private fun ProfileEditor(
             }
         }
 
+        if (onOpenDeveloperSettings != null) {
+            CompactSectionCard(
+                title = "Developer Settings",
+                subtitle = if (activeFeatureOverrideCount > 0) {
+                    "$activeFeatureOverrideCount feature flag override${if (activeFeatureOverrideCount == 1) "" else "s"} active"
+                } else {
+                    "Toggle feature flags locally to test capabilities before enabling them in production."
+                },
+            ) {
+                OutlinedButton(
+                    onClick = onOpenDeveloperSettings,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Developer Settings")
+                }
+            }
+        }
+
         if (dev.toastlabs.toastlift.data.HostSyncAvailability.isEnabledForBuildType()) {
             val syncContext = LocalContext.current
             val syncClient = remember(syncContext) {
@@ -11719,23 +11737,7 @@ private fun ProfileEditor(
             Text(saveLabel)
         }
 
-        if (onOpenDeveloperSettings != null) {
-            CompactSectionCard(
-                title = "Developer Settings",
-                subtitle = if (activeFeatureOverrideCount > 0) {
-                    "$activeFeatureOverrideCount feature flag override${if (activeFeatureOverrideCount == 1) "" else "s"} active"
-                } else {
-                    "Toggle feature flags locally to test capabilities before enabling them in production."
-                },
-            ) {
-                OutlinedButton(
-                    onClick = onOpenDeveloperSettings,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Developer Settings")
-                }
-            }
-        }
+        Spacer(modifier = Modifier.height(88.dp))
     }
 
     equipmentSheetMode?.let { mode ->
