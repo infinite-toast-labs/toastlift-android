@@ -111,15 +111,11 @@ Extends Option 1 using the **doorbell pattern** (used by Signal/Matrix) so the a
 
 **Automated versioned backups** are useful even when no agent is running. Once local import and recovery work, connect the `zstore` and `debug` upload path. Verify that an offline workout reaches the host after reconnection, survives a host restart, and leaves the previous version recoverable. Keep Play `release` offline. Provide Make targets for host startup, import, status, and restore verification when implementing this phase.
 
-### First client — A focused desktop dashboard
+### Exploratory clients — Open-ended browser experiences
 
-Use the extra width of a desktop browser to explore **what changed and which sessions explain it**. Start with one read-only page on the tailnet. Show the latest completed workout and last export time at the top.
+Treat the host analytics and history API as an open creative canvas for discovering what visualizations, analytical models, interactive workflows, and visual styles actually resonate. Rather than locking into a single fixed layout, date range, or feature list, experiment freely across multiple standalone views, metaphors, and analytical lenses — from structural ratios, physiological models, and custom query workbenches to spatial maps, modular widget builders, interactive simulations, and narrative or gamified explorations.
 
-- **Overview.** Show completed workouts and completed sets by week. Choose 4 weeks, 12 weeks, or a custom range and compare with the previous equal period. Flag partial weeks.
-- **Explore.** Select a week to filter the exercise table. Choose a lift to chart its progression across the full range, highlighting the selected week. Keep location, template, and scheduled day filters visible.
-- **Inspect.** Click a chart point to open the underlying session alongside the trend. Pin a second session to compare recommended and actual reps and loads set by set, plus last-set effort where recorded. Preserve the filters when closing the detail pane.
-
-For example, if the set count for Pull Day drops, select that week and check whether you logged fewer sessions, completed fewer sets per session, or swapped exercises. Follow the [existing progress rules](../EXERCISE_TEMPLATES.md) for comparable sessions, assistance, and recorded units. Show gaps in the data explicitly. Leave template editing, chat, and a configurable widget builder out of the first dashboard.
+Keep data derivations honest and transparent (respecting recorded units, comparable sessions, and explicit gaps per [existing progress rules](../EXERCISE_TEMPLATES.md)), while leaving the interface, interaction model, and scope intentionally unconstrained so new ideas can be prototyped and evaluated rapidly.
 
 ### Later — Two-way sync and optional wakeups
 
