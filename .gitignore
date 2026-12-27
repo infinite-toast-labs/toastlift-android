@@ -46,7 +46,7 @@ captures/
 out/
 
 artifacts/
-skills/
+/skills/
 fitbod-ss/
 .env
 clipboard*.txt
