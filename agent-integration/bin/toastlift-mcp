@@ -4,18 +4,18 @@ set -euo pipefail
 # Detect macOS/Linux host IANA timezone so "this week" and workout dates match local time.
 detect_tz() {
   if [[ -n "${TOASTLIFT_DEFAULT_TZ:-}" ]]; then
-    printf %sn "$TOASTLIFT_DEFAULT_TZ"
+    echo "$TOASTLIFT_DEFAULT_TZ"
     return
   fi
   if [[ -L /etc/localtime ]]; then
     local target
     target="$(readlink /etc/localtime 2>/dev/null || true)"
     if [[ "$target" == *zoneinfo/* ]]; then
-      printf %sn "${target#*zoneinfo/}"
+      echo "${target#*zoneinfo/}"
       return
     fi
   fi
-  printf UTCn
+  echo "UTC"
 }
 
 HOST_TZ="$(detect_tz)"
