@@ -7,6 +7,15 @@ import org.junit.Test
 
 class FeatureConfigTest {
     @Test
+    fun swapHistory_isExplicitlyEnabledInEachAsset() {
+        assertFalse(FeatureConfigLoader.fromJson("""{"schemaVersion":1}""", productionDefaults = true).generate.swapHistory)
+        for ((variant, name) in listOf("main" to "production", "debug" to "debug", "zstore" to "zstore")) {
+            val json = File("src/$variant/assets/feature-config.$name.json").readText()
+            assertTrue(FeatureConfigLoader.fromJson(json, productionDefaults = variant != "debug").generate.swapHistory)
+        }
+    }
+
+    @Test
     fun zstoreAsset_enablesGeminiSearchAndCustomExercises() {
         val config = FeatureConfigLoader.fromJson(
             File("src/zstore/assets/feature-config.zstore.json").readText(), productionDefaults = true,

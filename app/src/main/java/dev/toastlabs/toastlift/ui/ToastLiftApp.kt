@@ -75,6 +75,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -5199,6 +5200,7 @@ private fun GenerateScreen(
         SwapWorkoutSheet(
             splitName = splitName,
             currentFocus = if (inTemplate) templates.context?.day else generated?.focusKey,
+            history = state.history.takeIf { features.generate.swapHistory },
             onDismiss = { showSwapSheet = false },
             onSelectFocus = { focus ->
                 showSwapSheet = false
@@ -12104,46 +12106,63 @@ private fun WorkoutSheet(
 private fun SwapWorkoutSheet(
     splitName: String,
     currentFocus: String?,
+    history: List<HistorySummary>?,
     onDismiss: () -> Unit,
     onSelectFocus: (String) -> Unit,
 ) {
-    val options = swapOptionsForSplit(splitName)
     ToastLiftModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text("Swap Workout", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            Text("Within training split", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            options.forEach { (focusKey, label) ->
-                val selected = focusKey == currentFocus
-                FeatureCard(
-                    modifier = Modifier.clickable(enabled = !selected) { onSelectFocus(focusKey) },
-                    containerColor = if (selected) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.9f) else MaterialTheme.colorScheme.surface,
+        SwapWorkoutContent(splitName, currentFocus, history, onSelectFocus)
+    }
+}
+
+@Composable
+internal fun SwapWorkoutContent(
+    splitName: String,
+    currentFocus: String?,
+    history: List<HistorySummary>?,
+    onSelectFocus: (String) -> Unit,
+) {
+    val options = remember(splitName) { swapOptionsForSplit(splitName) }
+    val zone = ZoneId.systemDefault()
+    val today = LocalDate.now(zone)
+    val captions = remember(options, history, today, zone) {
+        history?.let { swapHistoryCaptions(options.map { it.first }, it, today, zone) }
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text("Swap Workout", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Text("Within training split", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        options.forEach { (focusKey, label) ->
+            val selected = focusKey == currentFocus
+            FeatureCard(
+                modifier = Modifier.selectable(selected = selected, enabled = !selected) { onSelectFocus(focusKey) },
+                containerColor = if (selected) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.9f) else MaterialTheme.colorScheme.surface,
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            LeadingBadge(label = label.take(2).uppercase())
-                            Text(label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    LeadingBadge(label = label.take(2).uppercase())
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        captions?.get(focusKey)?.let { caption ->
+                            Text(
+                                caption,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
-                        Text(
-                            if (selected) "●" else "○",
-                            color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.titleLarge,
-                        )
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(24.dp))
         }
+        Spacer(modifier = Modifier.height(24.dp))
     }
 }
 
