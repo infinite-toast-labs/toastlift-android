@@ -130,3 +130,10 @@ Add command delivery and event subscribers once the read path is reliable. Consi
 - **Snapshot cadence:** Upload on **Finish Workout + template/custom-exercise mutations** only, or also offer a manual "Sync now" button in Developer/Zstore settings?
 - **Backup retention:** How long should prior versions survive, where should an independent encrypted copy live, and what should a phone-side data deletion do to retained copies?
 - **Locked-screen ACK priority:** Is instant ACK while ToastLift is closed important enough to justify running a self-hosted `ntfy` UnifiedPush distributor, or is `onResume` drain sufficient?
+
+---
+
+## 6. Implemented Extensions — Live Workout Sync & Agent Analytics Access
+
+- **Ephemeral Live Workout Sync** extends Option 1 without requiring FCM/UnifiedPush phone wakeups: active/paused workouts sync automatically (debounced on edits, immediate on set completion and lifecycle transitions) to an isolated per-device `live_workouts` table with TTL expiry, resurrection-proof monotonic `client_sequence` tombstones, atomic cleanup on workout completion, and an authenticated Hero-card connection indicator (`GET /v1/sync-ping`).
+- **Agent Analytics Access** provides a shared `AgentAnalyticsService`, compact `/v1/agent/*` endpoints, a zero-dependency stdio MCP server (`python3 -m toastlift_sync mcp`), and the shared `toastlift-analytics` skill for Codex and agy (Gemini). See [agent-analytics-access.md](./agent-analytics-access.md).

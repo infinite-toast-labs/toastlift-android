@@ -25,7 +25,13 @@ from .crypto import (
     sha256_bytes,
     sha256_file,
 )
-from .validation import ValidatedExport, parse_utc_timestamp, validate_export_bytes
+from .validation import (
+    ValidatedExport,
+    ValidationError,
+    parse_utc_timestamp,
+    validate_export_bytes,
+    validate_live_workout_bytes,
+)
 
 
 STORE_SCHEMA_VERSION = 1
@@ -326,6 +332,17 @@ CREATE TABLE IF NOT EXISTS api_tokens (
     created_at_utc TEXT NOT NULL,
     last_used_at_utc TEXT,
     revoked_at_utc TEXT
+);
+
+CREATE TABLE IF NOT EXISTS live_workouts (
+    device_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    client_sequence INTEGER NOT NULL DEFAULT 0,
+    state TEXT NOT NULL DEFAULT 'active',
+    updated_at_utc TEXT NOT NULL,
+    received_at_utc TEXT NOT NULL,
+    expires_at_utc TEXT NOT NULL,
+    payload_json TEXT
 );
 """
 
@@ -931,6 +948,13 @@ class SyncStore:
                 if existing is not None:
                     latest_ver = self._get_latest_version_locked(conn)
                     existing_ver = int(existing["snapshot_version"])
+                    self._finalize_live_workout_locked(
+                        conn,
+                        source_device=source_device,
+                        event_type=event_type,
+                        payload=validated.payload,
+                        now_iso=received_at_utc,
+                    )
                     self._log_audit(
                         conn,
                         actor=actor,
@@ -1044,6 +1068,13 @@ class SyncStore:
                 )
 
                 self._populate_derived_tables(conn, next_version, validated.payload)
+                self._finalize_live_workout_locked(
+                    conn,
+                    source_device=source_device,
+                    event_type=event_type,
+                    payload=validated.payload,
+                    now_iso=received_at_utc,
+                )
 
                 if should_promote:
                     self._set_meta(conn, "latest_snapshot_version", str(next_version))
@@ -1848,7 +1879,379 @@ class SyncStore:
                 },
                 "last_integrity_check_utc": self._get_meta(conn, "last_integrity_check_utc"),
                 "last_integrity_status": self._get_meta(conn, "last_integrity_status"),
+                "live_workout": self._get_live_status_locked(conn),
                 "warnings": warnings,
             }
+        finally:
+            conn.close()
+
+    # ── Ephemeral Live Workout Layer ─────────────────────────────────────────
+
+    def _now_dt(self, now_utc: Optional[datetime] = None) -> datetime:
+        if now_utc is None:
+            return datetime.now(timezone.utc)
+        if now_utc.tzinfo is None:
+            return now_utc.replace(tzinfo=timezone.utc)
+        return now_utc.astimezone(timezone.utc)
+
+    def _finalize_live_workout_locked(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        source_device: str,
+        event_type: str,
+        payload: dict[str, Any],
+        now_iso: str,
+    ) -> None:
+        """Atomically clear/tombstone a device's live session when a finished workout commits."""
+        row = conn.execute(
+            "SELECT device_id, session_id, client_sequence, state FROM live_workouts WHERE device_id = ?",
+            (source_device,),
+        ).fetchone()
+        if row is None or row["state"] not in ("active", "paused"):
+            return
+
+        should_finalize = event_type == "workout_finished"
+        if not should_finalize:
+            live_sid_parsed = parse_utc_timestamp(row["session_id"])
+            live_sid_norm = live_sid_parsed[0] if live_sid_parsed else row["session_id"]
+            completed = (
+                payload.get("personal_data", {}).get("completed_workouts") or []
+            )
+            for w in completed:
+                if not isinstance(w, dict):
+                    continue
+                ws = parse_utc_timestamp(w.get("started_at_utc"))
+                if ws and ws[0] == live_sid_norm:
+                    should_finalize = True
+                    break
+
+        if not should_finalize:
+            return
+
+        next_seq = int(row["client_sequence"]) + 1
+        conn.execute(
+            """
+            UPDATE live_workouts
+            SET state = 'finished',
+                client_sequence = ?,
+                updated_at_utc = ?,
+                received_at_utc = ?,
+                expires_at_utc = ?,
+                payload_json = NULL
+            WHERE device_id = ?
+            """,
+            (next_seq, now_iso, now_iso, now_iso, source_device),
+        )
+
+    def _get_live_status_locked(
+        self, conn: sqlite3.Connection, now_utc: Optional[datetime] = None
+    ) -> dict[str, Any]:
+        now_dt = self._now_dt(now_utc)
+        rows = conn.execute(
+            """
+            SELECT device_id, session_id, client_sequence, state,
+                   updated_at_utc, received_at_utc, expires_at_utc, payload_json
+            FROM live_workouts
+            WHERE state IN ('active', 'paused') AND payload_json IS NOT NULL
+            ORDER BY received_at_utc DESC
+            """
+        ).fetchall()
+        for row in rows:
+            exp_dt = _parse_iso_dt(row["expires_at_utc"])
+            if exp_dt is not None and exp_dt <= now_dt:
+                continue
+            recv_dt = _parse_iso_dt(row["received_at_utc"]) or now_dt
+            upd_dt = _parse_iso_dt(row["updated_at_utc"]) or recv_dt
+            age_seconds = max(0, int((now_dt - recv_dt).total_seconds()))
+            ttl_remaining = (
+                max(0, int((exp_dt - now_dt).total_seconds())) if exp_dt else 0
+            )
+            payload = json.loads(row["payload_json"])
+            return {
+                "active": True,
+                "session_id": row["session_id"],
+                "state": row["state"],
+                "title": payload.get("title"),
+                "client_sequence": int(row["client_sequence"]),
+                "updated_at_utc": upd_dt.isoformat().replace("+00:00", "Z"),
+                "received_at_utc": row["received_at_utc"],
+                "expires_at_utc": row["expires_at_utc"],
+                "age_seconds": age_seconds,
+                "is_stale": age_seconds >= self.config.live_stale_seconds,
+                "ttl_remaining_seconds": ttl_remaining,
+            }
+        return {"active": False}
+
+    def upsert_live_workout(
+        self,
+        data: bytes,
+        *,
+        device_id: str,
+        client_sequence: Optional[int] = None,
+        content_encoding: str = "",
+        actor: str = "api",
+        now_utc: Optional[datetime] = None,
+    ) -> dict[str, Any]:
+        """Store or replace the ephemeral live workout for a device with resurrection protection."""
+        dev = (device_id or "").strip()
+        if not dev or len(dev) > 128:
+            raise ValidationError("device_id must be a non-empty string (<= 128 chars).")
+
+        payload = validate_live_workout_bytes(data, content_encoding=content_encoding)
+        seq = (
+            int(client_sequence)
+            if client_sequence is not None
+            else int(payload.get("client_sequence") or 0)
+        )
+        if seq < 0:
+            raise ValidationError("client_sequence must be non-negative.")
+        payload["client_sequence"] = seq
+
+        now_dt = self._now_dt(now_utc)
+        now_iso = now_dt.isoformat().replace("+00:00", "Z")
+        expires_iso = (
+            (now_dt + timedelta(seconds=self.config.live_ttl_seconds))
+            .isoformat()
+            .replace("+00:00", "Z")
+        )
+        session_id = payload["session_id"]
+        next_state = "paused" if payload["is_paused"] else "active"
+
+        with self._lock:
+            conn = self.connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                existing = conn.execute(
+                    """
+                    SELECT session_id, client_sequence, state, received_at_utc, expires_at_utc
+                    FROM live_workouts
+                    WHERE device_id = ?
+                    """,
+                    (dev,),
+                ).fetchone()
+
+                if existing is not None:
+                    ex_seq = int(existing["client_sequence"])
+                    ex_sid = existing["session_id"]
+                    ex_state = existing["state"]
+                    if seq > 0 and ex_seq > 0 and seq <= ex_seq:
+                        conn.execute("COMMIT")
+                        return {
+                            "disposition": "stale_ignored",
+                            "session_id": ex_sid,
+                            "client_sequence": ex_seq,
+                            "state": ex_state,
+                            "received_at_utc": existing["received_at_utc"],
+                            "expires_at_utc": existing["expires_at_utc"],
+                        }
+
+                disposition = (
+                    "resumed"
+                    if (existing is not None and existing["session_id"] == session_id and existing["state"] == "abandoned")
+                    else ("updated" if (existing is not None and existing["session_id"] == session_id and existing["state"] in ("active", "paused")) else "created")
+                )
+
+                conn.execute(
+                    """
+                    INSERT INTO live_workouts(
+                        device_id, session_id, client_sequence, state,
+                        updated_at_utc, received_at_utc, expires_at_utc, payload_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(device_id) DO UPDATE SET
+                        session_id = excluded.session_id,
+                        client_sequence = excluded.client_sequence,
+                        state = excluded.state,
+                        updated_at_utc = excluded.updated_at_utc,
+                        received_at_utc = excluded.received_at_utc,
+                        expires_at_utc = excluded.expires_at_utc,
+                        payload_json = excluded.payload_json
+                    """,
+                    (
+                        dev,
+                        session_id,
+                        seq,
+                        next_state,
+                        payload["updated_at_utc"],
+                        now_iso,
+                        expires_iso,
+                        _json_dumps(payload),
+                    ),
+                )
+                self._log_audit(
+                    conn,
+                    actor=actor,
+                    action="live_upsert",
+                    target=dev,
+                    snapshot_version=None,
+                    outcome=disposition,
+                    detail=f"state={next_state} seq={seq} exercises={len(payload['exercises'])}",
+                )
+                conn.execute("COMMIT")
+                return {
+                    "disposition": disposition,
+                    "session_id": session_id,
+                    "client_sequence": seq,
+                    "state": next_state,
+                    "received_at_utc": now_iso,
+                    "expires_at_utc": expires_iso,
+                }
+            except Exception:
+                try:
+                    conn.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
+            finally:
+                conn.close()
+
+    def clear_live_workout(
+        self,
+        *,
+        device_id: str,
+        session_id: Optional[str] = None,
+        client_sequence: Optional[int] = None,
+        reason: str = "abandoned",
+        actor: str = "api",
+        now_utc: Optional[datetime] = None,
+    ) -> dict[str, Any]:
+        """Tombstone/delete an ephemeral live workout without creating permanent history."""
+        dev = (device_id or "").strip()
+        if not dev or len(dev) > 128:
+            raise ValidationError("device_id must be a non-empty string (<= 128 chars).")
+
+        norm_reason = (reason or "abandoned").strip().lower()
+        tombstone_state = "finished" if norm_reason == "finished" else "abandoned"
+        now_dt = self._now_dt(now_utc)
+        now_iso = now_dt.isoformat().replace("+00:00", "Z")
+
+        with self._lock:
+            conn = self.connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                existing = conn.execute(
+                    """
+                    SELECT session_id, client_sequence, state
+                    FROM live_workouts
+                    WHERE device_id = ?
+                    """,
+                    (dev,),
+                ).fetchone()
+
+                if existing is not None:
+                    ex_seq = int(existing["client_sequence"])
+                    ex_sid = existing["session_id"]
+                    if client_sequence is not None and client_sequence < ex_seq:
+                        conn.execute("COMMIT")
+                        return {
+                            "disposition": "stale_ignored",
+                            "state": existing["state"],
+                            "session_id": ex_sid,
+                            "client_sequence": ex_seq,
+                        }
+                    target_sid = session_id or ex_sid
+                    target_seq = max(ex_seq, int(client_sequence) if client_sequence is not None else ex_seq + 1)
+                else:
+                    target_sid = session_id or f"cleared-{now_iso}"
+                    target_seq = int(client_sequence) if client_sequence is not None else 1
+
+                conn.execute(
+                    """
+                    INSERT INTO live_workouts(
+                        device_id, session_id, client_sequence, state,
+                        updated_at_utc, received_at_utc, expires_at_utc, payload_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL)
+                    ON CONFLICT(device_id) DO UPDATE SET
+                        session_id = excluded.session_id,
+                        client_sequence = excluded.client_sequence,
+                        state = excluded.state,
+                        updated_at_utc = excluded.updated_at_utc,
+                        received_at_utc = excluded.received_at_utc,
+                        expires_at_utc = excluded.expires_at_utc,
+                        payload_json = NULL
+                    """,
+                    (dev, target_sid, target_seq, tombstone_state, now_iso, now_iso, now_iso),
+                )
+                self._log_audit(
+                    conn,
+                    actor=actor,
+                    action="live_clear",
+                    target=dev,
+                    snapshot_version=None,
+                    outcome=tombstone_state,
+                    detail=f"reason={norm_reason} seq={target_seq}",
+                )
+                conn.execute("COMMIT")
+                return {
+                    "disposition": "cleared",
+                    "state": tombstone_state,
+                    "session_id": target_sid,
+                    "client_sequence": target_seq,
+                }
+            except Exception:
+                try:
+                    conn.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
+            finally:
+                conn.close()
+
+    def get_live_workout(
+        self,
+        *,
+        device_id: Optional[str] = None,
+        now_utc: Optional[datetime] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Return the current non-expired ephemeral live workout (or None)."""
+        now_dt = self._now_dt(now_utc)
+        conn = self.connect()
+        try:
+            if device_id:
+                rows = conn.execute(
+                    """
+                    SELECT device_id, session_id, client_sequence, state,
+                           updated_at_utc, received_at_utc, expires_at_utc, payload_json
+                    FROM live_workouts
+                    WHERE device_id = ? AND state IN ('active', 'paused') AND payload_json IS NOT NULL
+                    """,
+                    (device_id.strip(),),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT device_id, session_id, client_sequence, state,
+                           updated_at_utc, received_at_utc, expires_at_utc, payload_json
+                    FROM live_workouts
+                    WHERE state IN ('active', 'paused') AND payload_json IS NOT NULL
+                    ORDER BY received_at_utc DESC
+                    """
+                ).fetchall()
+
+            for row in rows:
+                exp_dt = _parse_iso_dt(row["expires_at_utc"])
+                if exp_dt is not None and exp_dt <= now_dt:
+                    continue
+                recv_dt = _parse_iso_dt(row["received_at_utc"]) or now_dt
+                upd_dt = _parse_iso_dt(row["updated_at_utc"]) or recv_dt
+                age_seconds = max(0, int((now_dt - recv_dt).total_seconds()))
+                ttl_remaining = (
+                    max(0, int((exp_dt - now_dt).total_seconds())) if exp_dt else 0
+                )
+                payload = json.loads(row["payload_json"])
+                return {
+                    "device_id": row["device_id"],
+                    "session_id": row["session_id"],
+                    "client_sequence": int(row["client_sequence"]),
+                    "state": row["state"],
+                    "updated_at_utc": upd_dt.isoformat().replace("+00:00", "Z"),
+                    "received_at_utc": row["received_at_utc"],
+                    "expires_at_utc": row["expires_at_utc"],
+                    "age_seconds": age_seconds,
+                    "is_stale": age_seconds >= self.config.live_stale_seconds,
+                    "ttl_remaining_seconds": ttl_remaining,
+                    "workout": payload,
+                }
+            return None
         finally:
             conn.close()

@@ -88,6 +88,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.CenterFocusStrong
@@ -232,6 +233,8 @@ import dev.toastlabs.toastlift.config.resolveHomeFeatureVisibility
 import dev.toastlabs.toastlift.config.resolveLibraryFeatureVisibility
 import dev.toastlabs.toastlift.config.resolveProfileFeatureVisibility
 import dev.toastlabs.toastlift.data.ActiveSession
+import dev.toastlabs.toastlift.data.LiveSyncConnectionStatus
+import dev.toastlabs.toastlift.data.LiveSyncUiState
 import dev.toastlabs.toastlift.data.ActiveWorkoutBounty
 import dev.toastlabs.toastlift.data.AbandonedWorkoutSummary
 import dev.toastlabs.toastlift.data.BountyCardFamily
@@ -1329,6 +1332,7 @@ fun ToastLiftApp(
                     onFinishExercise = viewModel::finishSessionExercise,
                     onCompleteSession = viewModel::completeSession,
                     onCancel = viewModel::cancelSession,
+                    onForceLiveSync = viewModel::forceLiveSyncNow,
                     debugSurfaceOverride = debugSurfaceOverride,
                 )
                 else -> {
@@ -11656,12 +11660,20 @@ private fun ProfileEditor(
                         onDismiss = { showSyncDialog = false },
                         onSave = { url, token ->
                             syncClient.saveConfig(url, token)
+                            (syncContext.applicationContext as? dev.toastlabs.toastlift.ToastLiftApplication)
+                                ?.container
+                                ?.liveWorkoutSyncClient
+                                ?.refreshConfigurationState()
                             syncStatus = syncClient.statusSnapshot()
                             syncBanner = "Backup host saved."
                             showSyncDialog = false
                         },
                         onClear = {
                             syncClient.clearConfig()
+                            (syncContext.applicationContext as? dev.toastlabs.toastlift.ToastLiftApplication)
+                                ?.container
+                                ?.liveWorkoutSyncClient
+                                ?.refreshConfigurationState()
                             syncStatus = syncClient.statusSnapshot()
                             syncBanner = "Backup host removed."
                             showSyncDialog = false
@@ -13969,9 +13981,11 @@ private fun ActiveSessionScreen(
     onFinishExercise: (Int) -> Unit,
     onCompleteSession: () -> Unit,
     onCancel: () -> Unit,
+    onForceLiveSync: () -> Unit = {},
     debugSurfaceOverride: String? = null,
 ) {
     var showDiscardDialog by remember { mutableStateOf(false) }
+    var showLiveSyncDialog by remember { mutableStateOf(false) }
     var showFinishConfirmDialog by remember { mutableStateOf(false) }
     var showWorkoutDetailsSheet by remember { mutableStateOf(false) }
     var focusMode by remember { mutableStateOf(true) }
@@ -14255,6 +14269,9 @@ private fun ActiveSessionScreen(
                     focusMode = focusMode,
                     progressMetrics = progressMetrics,
                     completionFraction = completionFraction,
+                    liveSyncState = state.liveSyncUiState,
+                    onOpenLiveSyncStatus = { showLiveSyncDialog = true },
+                    onForceLiveSync = onForceLiveSync,
                     onTogglePause = onTogglePauseSession,
                     onToggleFocus = { focusMode = !focusMode },
                     onExitWorkout = { showDiscardDialog = true },
@@ -14404,6 +14421,17 @@ private fun ActiveSessionScreen(
                 showFinishConfirmDialog = false
                 onCompleteSession()
             },
+        )
+    }
+
+    if (showLiveSyncDialog && state.liveSyncUiState.enabled) {
+        LiveSyncStatusDialog(
+            syncState = state.liveSyncUiState,
+            onSyncNow = {
+                onForceLiveSync()
+                showLiveSyncDialog = false
+            },
+            onDismiss = { showLiveSyncDialog = false },
         )
     }
 
@@ -15389,6 +15417,9 @@ private fun SessionMomentumHeader(
     focusMode: Boolean,
     progressMetrics: ActiveWorkoutProgressMetrics,
     completionFraction: Float,
+    liveSyncState: LiveSyncUiState = LiveSyncUiState(),
+    onOpenLiveSyncStatus: () -> Unit = {},
+    onForceLiveSync: () -> Unit = {},
     onTogglePause: () -> Unit,
     onToggleFocus: () -> Unit,
     onExitWorkout: () -> Unit,
@@ -15400,6 +15431,7 @@ private fun SessionMomentumHeader(
     muscleTargetCueLabel: String?,
     onOpenFilters: () -> Unit,
 ) {
+    var showOverflowMenu by remember { mutableStateOf(false) }
     val activeFilterLabel = activeSessionFilterSummaryLabel(
         equipment = equipmentFilterLabel,
         bodyRegion = bodyRegionFilterLabel,
@@ -15425,34 +15457,75 @@ private fun SessionMomentumHeader(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onOpenFilters) {
-                    Icon(
-                        imageVector = Icons.Rounded.FilterList,
-                        contentDescription = if (activeFilterLabel == null) {
-                            "Filter exercises"
-                        } else {
-                            "Filter exercises, currently $activeFilterLabel"
-                        },
-                        tint = if (activeFilterLabel == null) {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        } else {
-                            MaterialTheme.colorScheme.primary
-                        },
+                if (liveSyncState.enabled) {
+                    LiveSyncIndicatorDot(
+                        syncState = liveSyncState,
+                        onClick = onOpenLiveSyncStatus,
                     )
+                } else {
+                    Spacer(modifier = Modifier.width(1.dp))
                 }
-                IconButton(onClick = onToggleFocus) {
-                    Icon(
-                        imageVector = if (focusMode) Icons.Rounded.CenterFocusWeak else Icons.Rounded.CenterFocusStrong,
-                        contentDescription = if (focusMode) "Exit focus mode" else "Enter focus mode",
-                        tint = if (focusMode) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                IconButton(onClick = onExitWorkout) {
-                    Icon(imageVector = Icons.Rounded.Close, contentDescription = "Exit workout")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onOpenFilters) {
+                        Icon(
+                            imageVector = Icons.Rounded.FilterList,
+                            contentDescription = if (activeFilterLabel == null) {
+                                "Filter exercises"
+                            } else {
+                                "Filter exercises, currently $activeFilterLabel"
+                            },
+                            tint = if (activeFilterLabel == null) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
+                        )
+                    }
+                    IconButton(onClick = onToggleFocus) {
+                        Icon(
+                            imageVector = if (focusMode) Icons.Rounded.CenterFocusWeak else Icons.Rounded.CenterFocusStrong,
+                            contentDescription = if (focusMode) "Exit focus mode" else "Enter focus mode",
+                            tint = if (focusMode) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (liveSyncState.enabled) {
+                        Box {
+                            IconButton(onClick = { showOverflowMenu = true }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MoreVert,
+                                    contentDescription = "Workout options",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showOverflowMenu,
+                                onDismissRequest = { showOverflowMenu = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Sync now") },
+                                    enabled = liveSyncState.status != LiveSyncConnectionStatus.UNCONFIGURED,
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onForceLiveSync()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Live sync status") },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onOpenLiveSyncStatus()
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    IconButton(onClick = onExitWorkout) {
+                        Icon(imageVector = Icons.Rounded.Close, contentDescription = "Exit workout")
+                    }
                 }
             }
             Row(
@@ -15504,6 +15577,137 @@ private fun SessionMomentumHeader(
             )
         }
     }
+}
+
+@Composable
+private fun LiveSyncIndicatorDot(
+    syncState: LiveSyncUiState,
+    onClick: () -> Unit,
+) {
+    val dotColor = when (syncState.status) {
+        LiveSyncConnectionStatus.CONNECTED -> Color(0xFF22C55E)
+        LiveSyncConnectionStatus.DISCONNECTED -> Color(0xFFEF4444)
+        LiveSyncConnectionStatus.CHECKING,
+        LiveSyncConnectionStatus.UNCONFIGURED -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+    }
+    val statusDescription = when (syncState.status) {
+        LiveSyncConnectionStatus.CONNECTED -> "Live sync connected"
+        LiveSyncConnectionStatus.DISCONNECTED -> "Live sync unavailable"
+        LiveSyncConnectionStatus.CHECKING -> "Checking live sync connection"
+        LiveSyncConnectionStatus.UNCONFIGURED -> "Live sync not configured"
+    }
+    Box(
+        modifier = Modifier
+            .size(36.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick)
+            .semantics {
+                contentDescription = statusDescription
+                role = Role.Button
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(11.dp)
+                .clip(CircleShape)
+                .background(dotColor),
+        )
+    }
+}
+
+@Composable
+private fun LiveSyncStatusDialog(
+    syncState: LiveSyncUiState,
+    onSyncNow: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val headline = when (syncState.status) {
+        LiveSyncConnectionStatus.CONNECTED -> "Live sync connected"
+        LiveSyncConnectionStatus.DISCONNECTED -> "Sync unavailable"
+        LiveSyncConnectionStatus.CHECKING -> "Checking connection…"
+        LiveSyncConnectionStatus.UNCONFIGURED -> "Sync not configured"
+    }
+    val dotColor = when (syncState.status) {
+        LiveSyncConnectionStatus.CONNECTED -> Color(0xFF22C55E)
+        LiveSyncConnectionStatus.DISCONNECTED -> Color(0xFFEF4444)
+        LiveSyncConnectionStatus.CHECKING,
+        LiveSyncConnectionStatus.UNCONFIGURED -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+    }
+    val lastSyncedLabel = remember(syncState.lastSyncedAtUtc) {
+        val raw = syncState.lastSyncedAtUtc ?: return@remember null
+        runCatching {
+            val sec = java.time.Duration.between(java.time.Instant.parse(raw), java.time.Instant.now()).seconds.coerceAtLeast(0)
+            when {
+                sec < 15 -> "Last synced just now"
+                sec < 60 -> "Last synced ${sec}s ago"
+                sec < 3600 -> "Last synced ${sec / 60} min ago"
+                else -> "Last synced ${sec / 3600}h ago"
+            }
+        }.getOrNull()
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(12.dp)
+                        .clip(CircleShape)
+                        .background(dotColor),
+                )
+                Text(headline, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (syncState.status == LiveSyncConnectionStatus.UNCONFIGURED) {
+                    Text(
+                        "Configure your private sync host under Profile → Private Backup Sync to enable live workout sync.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                } else {
+                    if (lastSyncedLabel != null) {
+                        Text(lastSyncedLabel, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    syncState.lastErrorMessage?.let { err ->
+                        Text(
+                            err,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    if (syncState.nextRetryDelaySeconds != null && syncState.status == LiveSyncConnectionStatus.DISCONNECTED) {
+                        Text(
+                            "Automatic retry in ~${syncState.nextRetryDelaySeconds}s.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        "Changes are always saved locally on your phone.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            if (syncState.status != LiveSyncConnectionStatus.UNCONFIGURED) {
+                TextButton(onClick = onSyncNow) {
+                    Text(if (syncState.status == LiveSyncConnectionStatus.DISCONNECTED) "Retry now" else "Sync now")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
+            }
+        },
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)

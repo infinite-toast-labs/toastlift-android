@@ -600,7 +600,7 @@ VERSION ?=
 SYNC_CLI := PYTHONPATH=$(CURDIR)/sync-host python3 -m toastlift_sync
 SYNC_ENV := TOASTLIFT_SYNC_STATE_DIR="$(SYNC_STATE_DIR)" TOASTLIFT_SYNC_KEY_FILE="$(SYNC_KEY_FILE)" TOASTLIFT_SYNC_MIRROR_DIR="$(SYNC_MIRROR_DIR)" TOASTLIFT_SYNC_HOST="$(SYNC_HOST)" TOASTLIFT_SYNC_PORT="$(SYNC_PORT)"
 
-.PHONY: sync-init sync-start sync-stop sync-status sync-import sync-verify sync-prune sync-rebuild sync-verify-restore test-sync
+.PHONY: sync-init sync-start sync-stop sync-restart sync-status sync-import sync-verify sync-prune sync-rebuild sync-verify-restore mcp-verify test-sync
 
 sync-init:
 	@set -eu; umask 077; $(SYNC_ENV) $(SYNC_CLI) init
@@ -649,6 +649,13 @@ sync-stop:
 		echo "toastlift-sync pid $$pid was not running"; \
 	fi; \
 	rm -f "$$pid_file"
+
+sync-restart: sync-stop sync-start
+
+mcp-verify:
+	@set -eu; umask 077; \
+	printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\n{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_sync_status","arguments":{}}}\n' | \
+	$(SYNC_ENV) $(SYNC_CLI) mcp | python3 -c 'import json,sys; rows=[json.loads(l) for l in sys.stdin if l.strip()]; assert len(rows)==3 and not rows[2]["result"]["isError"]; print("MCP OK:", len(rows[1]["result"]["tools"]), "tools")'
 
 sync-status:
 	@set -eu; umask 077; \

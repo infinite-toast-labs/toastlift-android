@@ -18,6 +18,8 @@ MAX_SCHEMA_VERSION = 10
 # CatalogRepository.kt writes this value and PersonalDataImporter requires it.
 USER_CONFIRMED_SYNONYM_SOURCE = "user_confirmed_ai_search"
 MAX_DECOMPRESSED_BYTES = 64 * 1024 * 1024  # 64 MiB safety limit
+MAX_LIVE_WORKOUT_BYTES = 2 * 1024 * 1024  # 2 MiB safety limit for ephemeral live workouts
+LIVE_WORKOUT_SCHEMA_VERSION = 1
 GZIP_MAGIC = b"\x1f\x8b"
 
 
@@ -400,3 +402,202 @@ def validate_export_bytes(
         workout_templates_count=len(workout_templates),
         exercise_templates_count=exercise_templates_count,
     )
+
+
+def _maybe_gunzip_bounded(data: bytes, content_encoding: str, max_bytes: int) -> bytes:
+    if not data:
+        raise ValidationError("Request payload is empty.")
+    is_gz = (
+        "gzip" in (content_encoding or "").lower()
+        or (len(data) >= 2 and data[:2] == GZIP_MAGIC)
+    )
+    if not is_gz:
+        if len(data) > max_bytes:
+            raise ValidationError(f"Payload exceeds maximum allowed size ({max_bytes} bytes).")
+        return data
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(data), mode="rb") as gz:
+            decompressed = gz.read(max_bytes + 1)
+    except OSError as exc:
+        raise ValidationError("Invalid gzip-compressed payload.") from exc
+    if len(decompressed) > max_bytes:
+        raise ValidationError(f"Decompressed payload exceeds maximum allowed size ({max_bytes} bytes).")
+    if not decompressed:
+        raise ValidationError("Decompressed payload is empty.")
+    return decompressed
+
+
+def validate_live_workout_bytes(data: bytes, content_encoding: str = "") -> dict[str, Any]:
+    """Validate an ephemeral live workout payload and return a normalized dict."""
+    raw_bytes = _maybe_gunzip_bounded(data, content_encoding, MAX_LIVE_WORKOUT_BYTES)
+    try:
+        root = json.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValidationError("Live workout payload is not valid UTF-8 JSON.") from exc
+    if not isinstance(root, dict):
+        raise ValidationError("Live workout payload must be a JSON object.")
+
+    schema_version = root.get("schema_version", LIVE_WORKOUT_SCHEMA_VERSION)
+    if not _is_int(schema_version) or schema_version < 1 or schema_version > 5:
+        raise ValidationError(f"Unsupported live workout schema_version: {schema_version!r}.")
+
+    session_id = root.get("session_id")
+    if not isinstance(session_id, str) or not session_id.strip():
+        raise ValidationError("live workout session_id must be a non-empty string.")
+    session_id = session_id.strip()
+    if len(session_id) > 128:
+        raise ValidationError("live workout session_id is too long.")
+
+    client_sequence = root.get("client_sequence", 0)
+    if not _is_int(client_sequence) or client_sequence < 0:
+        raise ValidationError("live workout client_sequence must be a non-negative integer.")
+
+    title = root.get("title")
+    if not isinstance(title, str) or not title.strip():
+        raise ValidationError("live workout title must be a non-empty string.")
+
+    started_parsed = parse_utc_timestamp(root.get("started_at_utc"))
+    if started_parsed is None:
+        raise ValidationError("live workout started_at_utc must be a valid UTC ISO-8601 timestamp.")
+    started_at_utc = started_parsed[0]
+
+    updated_raw = root.get("updated_at_utc")
+    if updated_raw is not None:
+        updated_parsed = parse_utc_timestamp(updated_raw)
+        if updated_parsed is None:
+            raise ValidationError("live workout updated_at_utc must be a valid UTC ISO-8601 timestamp.")
+        updated_at_utc = updated_parsed[0]
+    else:
+        updated_at_utc = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+    is_paused = bool(root.get("is_paused", False))
+    paused_at_utc = None
+    if root.get("paused_at_utc") is not None:
+        paused_parsed = parse_utc_timestamp(root.get("paused_at_utc"))
+        if paused_parsed is None:
+            raise ValidationError("live workout paused_at_utc must be a valid UTC ISO-8601 timestamp.")
+        paused_at_utc = paused_parsed[0]
+
+    raw_accum_paused = root.get("accumulated_paused_seconds", 0)
+    if not _is_int(raw_accum_paused) or raw_accum_paused < 0:
+        raise ValidationError("live workout accumulated_paused_seconds must be a non-negative integer.")
+
+    raw_elapsed = root.get("elapsed_duration_seconds", 0)
+    if not _is_int(raw_elapsed) or raw_elapsed < 0:
+        raise ValidationError("live workout elapsed_duration_seconds must be a non-negative integer.")
+
+    exercises_raw = root.get("exercises")
+    if not isinstance(exercises_raw, list):
+        raise ValidationError("live workout exercises must be a JSON array.")
+    if len(exercises_raw) > 200:
+        raise ValidationError("live workout has too many exercises.")
+
+    normalized_exercises: list[dict[str, Any]] = []
+    for e_idx, ex in enumerate(exercises_raw):
+        if not isinstance(ex, dict):
+            raise ValidationError(f"live workout exercises[{e_idx}] must be an object.")
+        ex_id = ex.get("exercise_id")
+        if not _is_int(ex_id):
+            raise ValidationError(f"live workout exercises[{e_idx}].exercise_id must be an integer.")
+        ex_name = ex.get("exercise_name")
+        if not isinstance(ex_name, str) or not ex_name.strip():
+            raise ValidationError(f"live workout exercises[{e_idx}].exercise_name must be a non-empty string.")
+        sets_raw = ex.get("sets")
+        if not isinstance(sets_raw, list):
+            raise ValidationError(f"live workout exercises[{e_idx}].sets must be an array.")
+        if len(sets_raw) > 100:
+            raise ValidationError(f"live workout exercises[{e_idx}].sets has too many sets.")
+        normalized_sets: list[dict[str, Any]] = []
+        for s_idx, s in enumerate(sets_raw):
+            if not isinstance(s, dict):
+                raise ValidationError(f"live workout exercises[{e_idx}].sets[{s_idx}] must be an object.")
+            set_num = s.get("set_number", s_idx + 1)
+            if not _is_int(set_num) or set_num < 1:
+                raise ValidationError(f"live workout exercises[{e_idx}].sets[{s_idx}].set_number must be positive.")
+            actual_reps = s.get("actual_reps")
+            if actual_reps is not None and (not _is_int(actual_reps) or actual_reps < 0):
+                raise ValidationError(f"live workout exercises[{e_idx}].sets[{s_idx}].actual_reps invalid.")
+            weight_val = s.get("weight_value")
+            if weight_val is not None and not _is_number(weight_val):
+                raise ValidationError(f"live workout exercises[{e_idx}].sets[{s_idx}].weight_value invalid.")
+            rec_reps = s.get("recommended_reps")
+            if rec_reps is not None and not _is_int(rec_reps):
+                raise ValidationError(f"live workout exercises[{e_idx}].sets[{s_idx}].recommended_reps invalid.")
+            rec_weight = s.get("recommended_weight_value")
+            if rec_weight is not None and not _is_number(rec_weight):
+                raise ValidationError(f"live workout exercises[{e_idx}].sets[{s_idx}].recommended_weight_value invalid.")
+            set_rir = s.get("set_rir")
+            if set_rir is not None and (not _is_int(set_rir) or set_rir < 0 or set_rir > 10):
+                raise ValidationError(f"live workout exercises[{e_idx}].sets[{s_idx}].set_rir invalid.")
+            wuv = s.get("work_unit_values")
+            if wuv is None:
+                wuv = {}
+            elif not isinstance(wuv, dict):
+                raise ValidationError(f"live workout exercises[{e_idx}].sets[{s_idx}].work_unit_values must be an object.")
+            comp_ts = None
+            if s.get("completed_at_utc") is not None:
+                p = parse_utc_timestamp(s.get("completed_at_utc"))
+                if p is not None:
+                    comp_ts = p[0]
+            normalized_sets.append(
+                {
+                    "set_number": int(set_num),
+                    "target_reps": str(s.get("target_reps") or ""),
+                    "recommended_reps": int(rec_reps) if rec_reps is not None else None,
+                    "recommended_weight_value": float(rec_weight) if rec_weight is not None else None,
+                    "recommended_weight_text": str(s.get("recommended_weight_text") or ""),
+                    "actual_reps": int(actual_reps) if actual_reps is not None else None,
+                    "weight_value": float(weight_val) if weight_val is not None else None,
+                    "work_unit_values": {str(k): str(v) for k, v in wuv.items() if v is not None and str(v).strip() != ""},
+                    "is_completed": bool(s.get("is_completed", False)),
+                    "completed_at_utc": comp_ts,
+                    "set_rir": int(set_rir) if set_rir is not None else None,
+                }
+            )
+        last_rir = ex.get("last_set_reps_in_reserve")
+        if last_rir is not None and (not _is_int(last_rir) or last_rir < 0 or last_rir > 10):
+            raise ValidationError(f"live workout exercises[{e_idx}].last_set_reps_in_reserve invalid.")
+        normalized_exercises.append(
+            {
+                "sort_order": int(ex.get("sort_order", e_idx)) if _is_int(ex.get("sort_order", e_idx)) else e_idx,
+                "exercise_id": int(ex_id),
+                "exercise_name": ex_name.strip(),
+                "body_region": str(ex.get("body_region") or "").strip() or None,
+                "target_muscle_group": str(ex.get("target_muscle_group") or "").strip() or None,
+                "equipment": str(ex.get("equipment") or "").strip() or None,
+                "intensity_category": str(ex.get("intensity_category") or "STANDARD").strip() or "STANDARD",
+                "rest_seconds": int(ex["rest_seconds"]) if _is_int(ex.get("rest_seconds")) else None,
+                "last_set_reps_in_reserve": int(last_rir) if last_rir is not None else None,
+                "notes": str(ex.get("notes") or "")[:1000],
+                "sets": normalized_sets,
+            }
+        )
+
+    loc_id = root.get("location_mode_id")
+    if loc_id is not None and not _is_int(loc_id):
+        raise ValidationError("live workout location_mode_id must be an integer or null.")
+
+    est_min = root.get("estimated_minutes")
+    if est_min is not None and not _is_int(est_min):
+        raise ValidationError("live workout estimated_minutes must be an integer or null.")
+
+    return {
+        "schema_version": int(schema_version),
+        "session_id": session_id,
+        "client_sequence": int(client_sequence),
+        "title": title.strip(),
+        "origin_type": str(root.get("origin_type") or "").strip() or None,
+        "location_mode_id": int(loc_id) if loc_id is not None else None,
+        "location_mode_name": str(root.get("location_mode_name") or "").strip() or None,
+        "focus_key": str(root.get("focus_key") or "").strip() or None,
+        "intensity_category": str(root.get("intensity_category") or "STANDARD").strip() or "STANDARD",
+        "load_unit": str(root.get("load_unit") or "").strip() or None,
+        "started_at_utc": started_at_utc,
+        "updated_at_utc": updated_at_utc,
+        "is_paused": is_paused,
+        "paused_at_utc": paused_at_utc,
+        "accumulated_paused_seconds": int(raw_accum_paused),
+        "elapsed_duration_seconds": int(raw_elapsed),
+        "estimated_minutes": int(est_min) if est_min is not None else None,
+        "exercises": normalized_exercises,
+    }

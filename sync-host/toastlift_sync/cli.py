@@ -15,6 +15,7 @@ from .analytics import TrainingQueryService
 from .auth import TokenManager
 from .config import SyncHostConfig
 from .crypto import atomic_write_bytes
+from .mcp_server import run_mcp_stdio
 from .server import create_server
 from .store import IntegrityError, SnapshotNotFoundError, StoreError, SyncStore
 from .validation import ValidationError
@@ -52,6 +53,11 @@ def _cmd_init(args: argparse.Namespace) -> int:
         }
     )
     return 0
+
+
+def _cmd_mcp(args: argparse.Namespace) -> int:
+    cfg = _build_config(args)
+    return run_mcp_stdio(cfg, default_tz=getattr(args, "tz", None))
 
 
 def _cmd_serve(args: argparse.Namespace) -> int:
@@ -338,6 +344,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--port", type=int, help="Bind port (default: 8390)")
     p_serve.add_argument("--no-periodic-verify", action="store_true", help="Disable background verification thread")
     p_serve.set_defaults(func=_cmd_serve)
+
+    p_mcp = sub.add_parser("mcp", help="Run the read-only ToastLift Analytics MCP server over stdio")
+    p_mcp.add_argument("--host", help="Sync host address (default: 127.0.0.1)")
+    p_mcp.add_argument("--port", type=int, help="Sync host port (default: 8390)")
+    p_mcp.add_argument("--tz", help="Default IANA timezone (or TOASTLIFT_DEFAULT_TZ)")
+    p_mcp.set_defaults(func=_cmd_mcp)
 
     p_imp = sub.add_parser("import", help="Validate, encrypt, store, and index a local ToastLift export")
     p_imp.add_argument("export_path", help="Path to ToastLift personal-data export (.json or .json.gz)")
