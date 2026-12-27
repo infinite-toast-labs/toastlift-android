@@ -450,7 +450,7 @@ class GeneratorRepository(
                 COALESCE(pe.intensity_category, 'STANDARD'),
                 ps.completed_at_utc,
                 pw.performed_workout_id,
-                pe.sort_order
+                pe.sort_order, ps.set_rir
             FROM performed_workouts pw
             INNER JOIN performed_exercises pe ON pe.performed_workout_id = pw.performed_workout_id
             INNER JOIN performed_sets ps ON ps.performed_exercise_id = pe.performed_exercise_id
@@ -487,6 +487,7 @@ class GeneratorRepository(
                 val setCompletedAtUtc: Instant?,
                 val performedWorkoutId: Long,
                 val exerciseSortOrder: Int,
+                val setRir: Int?,
             )
 
             val rows = buildList {
@@ -525,6 +526,7 @@ class GeneratorRepository(
                             },
                             performedWorkoutId = cursor.getLong(25),
                             exerciseSortOrder = cursor.getInt(26),
+                            setRir = if (cursor.isNull(27)) null else cursor.getInt(27),
                         ),
                     )
                 }
@@ -555,7 +557,8 @@ class GeneratorRepository(
                     planesOfMotion = row.planesOfMotion,
                     equipment = row.equipment,
                     setNumber = row.setNumber,
-                    effortAppliesToSet = row.setNumber == maxLoggedSetByExerciseSession[row.performedExerciseId],
+                    setRir = row.setRir,
+                    effortAppliesToSet = row.setRir != null || row.setNumber == maxLoggedSetByExerciseSession[row.performedExerciseId],
                     workUnitValues = row.workUnitValues,
                     intensityCategory = row.intensityCategory,
                     setCompletedAtUtc = row.setCompletedAtUtc,

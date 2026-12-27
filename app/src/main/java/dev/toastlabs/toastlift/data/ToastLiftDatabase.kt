@@ -608,6 +608,12 @@ class ToastLiftDatabase(
         ensureColumn(
             db = db,
             table = "performed_sets",
+            column = "set_rir",
+            definition = "INTEGER CHECK(set_rir BETWEEN 0 AND 5)",
+        )
+        ensureColumn(
+            db = db,
+            table = "performed_sets",
             column = "work_unit_values_json",
             definition = "TEXT",
         )
@@ -760,6 +766,12 @@ class ToastLiftDatabase(
         ensureColumn(
             db = db,
             table = "abandoned_sets",
+            column = "set_rir",
+            definition = "INTEGER CHECK(set_rir BETWEEN 0 AND 5)",
+        )
+        ensureColumn(
+            db = db,
+            table = "abandoned_sets",
             column = "work_unit_values_json",
             definition = "TEXT",
         )
@@ -907,6 +919,12 @@ class ToastLiftDatabase(
             table = "active_sets",
             column = "completed_at_utc",
             definition = "TEXT",
+        )
+        ensureColumn(
+            db = db,
+            table = "active_sets",
+            column = "set_rir",
+            definition = "INTEGER CHECK(set_rir BETWEEN 0 AND 5)",
         )
         ensureColumn(
             db = db,

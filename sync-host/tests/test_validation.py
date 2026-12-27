@@ -24,6 +24,17 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(v2.raw_bytes, raw)
         self.assertEqual(v2.completed_sets_count, 3)
 
+    def test_set_effort_is_optional_and_bounded(self) -> None:
+        doc = make_export()
+        first = doc["personal_data"]["completed_workouts"][0]["exercises"][0]["sets"][0]
+        for rating in (None, 0, 5):
+            first["set_rir"] = rating
+            validate_export_bytes(to_json_bytes(doc))
+        for rating in (True, -1, 6, "0", 2.5):
+            first["set_rir"] = rating
+            with self.assertRaises(ValidationError):
+                validate_export_bytes(to_json_bytes(doc))
+
     def test_rejects_wrong_app_kind_or_unsupported_schema(self) -> None:
         for mutator in (
             lambda d: d.update({"app": "OtherApp"}),

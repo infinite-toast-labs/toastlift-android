@@ -35,6 +35,30 @@ class BackupRecoveryVerificationTest {
     }
 
     @Test
+    fun individualRatingsSurviveResumeAbandonAndFinish() {
+        val db = newIsolatedDatabase(RuntimeEnvironment.getApplication(), "set-rir")
+        val repo = WorkoutRepository(db, CatalogRepository(db))
+        val id = firstBundledExerciseId(db)
+        val ratings = listOf(0, null, 2)
+        val sets = ratings.mapIndexed { i, rir ->
+            SessionSet(setNumber = i + 1, targetReps = "6-10", weight = "90", reps = "6",
+                completed = true, setRir = rir)
+        }
+        val exercise = SessionExercise(id, "Test row", "Upper Body", "Back", "Machine", 90, sets,
+            lastSetRepsInReserve = 2)
+        val session = ActiveSession("Pull", "manual", 1, "2026-12-01T14:00:00Z", exercises = listOf(exercise))
+        repo.saveActiveSession(session, 0)
+        val resumed = repo.loadActiveSession()!!.session
+        assertEquals(ratings, resumed.exercises.single().sets.map { it.setRir })
+        repo.saveAbandonedWorkout(resumed)
+        val recovered = repo.loadAbandonedWorkout()!!
+        assertEquals(ratings, recovered.exercises.single().sets.map { it.setRir })
+        repo.saveCompletedWorkout(recovered)
+        val logged = repo.loadExerciseHistory(id, "Test row").entries.single()
+        assertEquals(ratings, logged.workingSets.sortedBy { it.setNumber }.map { it.setRir })
+    }
+
+    @Test
     fun earlierSnapshotRestoresCleanlyIntoIsolatedDatabase() {
         val context = RuntimeEnvironment.getApplication()
         val sourceDb = newIsolatedDatabase(context, "recovery-source")
@@ -65,6 +89,10 @@ class BackupRecoveryVerificationTest {
             exerciseName = "Bench Press",
             setCount = 3,
         )
+        val workouts = WorkoutRepository(sourceDb, sourceCatalog)
+        val sets = workouts.loadExerciseHistory(exerciseId, "Bench").entries.first().workingSets.sortedBy { it.setNumber }
+        workouts.updateHistoricalSetRir(exerciseId, sets.first().performedSetId!!, 0)
+        workouts.updateHistoricalSetRir(exerciseId, sets.last().performedSetId!!, 5)
         val exportV2 = sourceUser.exportPersonalDataJson(sourceCustom.exportCustomExercisesJson())
 
         // Restore earlier v1 backup into a fresh isolated DB and verify v2 did not leak.
@@ -84,6 +112,15 @@ class BackupRecoveryVerificationTest {
         val v2Custom = CustomExerciseRepository(context, isolatedV2, v2Catalog, v2User)
         val v2Summary = PersonalDataImporter(isolatedV2, v2Custom).import(exportV2.contents)
         assertEquals(2, v2Summary.completedWorkouts)
+        val restored = WorkoutRepository(isolatedV2, v2Catalog)
+        val entry = restored.loadExerciseHistory(exerciseId, "Bench").entries.first()
+        assertEquals(5, entry.lastSetRepsInReserve)
+        assertEquals(listOf(0, null, 5), entry.workingSets.sortedBy { it.setNumber }.map { it.setRir })
+        val history = GeneratorRepository(isolatedV2, v2User).loadHistoricalSetsForRecommendations().take(3)
+        assertEquals(listOf(0, null, 5), history.map { it.setRir })
+        assertEquals(listOf(true, false, true), history.map { it.effortAppliesToSet })
+        restored.updateHistoricalSetRir(exerciseId, entry.workingSets.maxBy { it.setNumber }.performedSetId!!, null)
+        assertEquals(null, restored.loadExerciseHistory(exerciseId, "Bench").entries.first().lastSetRepsInReserve)
         assertEquals(2, countRows(isolatedV2, "SELECT COUNT(*) FROM performed_workouts"))
         assertEquals(6, countRows(isolatedV2, "SELECT COUNT(*) FROM performed_sets WHERE is_completed = 1"))
     }

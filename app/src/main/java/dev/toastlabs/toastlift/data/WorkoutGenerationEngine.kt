@@ -185,6 +185,7 @@ data class HistoricalExerciseSet(
     val setCompletedAtUtc: Instant? = null,
     val performedWorkoutId: Long? = null,
     val exerciseSortOrder: Int? = null,
+    val setRir: Int? = null,
 )
 
 enum class IntensityPrescriptionIntent {
@@ -254,12 +255,54 @@ internal fun convertLoadAcrossRepTargets(
 
 internal fun filterWorkingHistoricalSets(sets: List<HistoricalExerciseSet>): List<HistoricalExerciseSet> {
     if (sets.size <= 1 || sets.first().isAssisted) return sets
-    val peakWeight = sets.mapNotNull { it.weight?.takeIf { w -> w > 0.0 } }.maxOrNull() ?: return sets
-    val working = sets.filter { set ->
-        val w = set.weight
-        w == null || w >= peakWeight * 0.80
+    val ordered = sets.sortedBy { it.setNumber }
+    val peakWeight = ordered.mapNotNull { it.weight }.maxOrNull()?.takeIf { it > 0 } ?: return ordered
+    val peak = ordered.indexOfFirst { it.weight == peakWeight }
+    // A light set after the peak is evidence of a correction or fatigue, never a warm-up.
+    return ordered.filterIndexed { index, set ->
+        index >= peak || set.weight == null || set.weight >= peakWeight * 0.80
     }
-    return working.ifEmpty { sets }
+}
+
+internal data class PrescriptionEvidence(
+    val sets: List<HistoricalExerciseSet>,
+    val corrected: Boolean = false,
+    val hardAttempt: Boolean = false,
+    val insufficientReserve: Boolean = false,
+)
+
+// Preserve the peak in strength records. For prescribing repeatable work, distinguish
+// an isolated overshoot from a successful top set followed by ordinary back-offs.
+internal fun prescriptionEvidence(history: List<HistoricalExerciseSet>, targetRir: Int): PrescriptionEvidence {
+    val working = filterWorkingHistoricalSets(history)
+    val ordinary = PrescriptionEvidence(working)
+    if (working.isEmpty() || working.first().isAssisted) return ordinary
+    val peak = working.maxByOrNull { it.weight ?: 0.0 } ?: return ordinary
+    val load = peak.weight?.takeIf { it > 0 } ?: return ordinary
+    val atPeak = working.filter { it.weight == load }
+    fun assess(sets: List<HistoricalExerciseSet>, corrected: Boolean): PrescriptionEvidence {
+        val anchor = sets.maxOf { it.weight ?: 0.0 }
+        val hardSets = sets.filter { it.weight == anchor && it.setRir != null && it.setRir < targetRir }
+        // A hard high-rep set can still support fewer reps at the target effort.
+        // A single fatigued final set should block a jump without erasing earlier successes.
+        val firstAtLoad = sets.first { it.weight == anchor }
+        val insufficient = hardSets.any { set ->
+            val minimum = set.targetReps.substringBefore('-').trim().toIntOrNull() ?: return@any false
+            (set === firstAtLoad || hardSets.size > 1) &&
+                (set.actualReps ?: 0) + requireNotNull(set.setRir) < minimum + targetRir
+        }
+        return PrescriptionEvidence(sets, corrected, hardSets.isNotEmpty(), insufficient)
+    }
+    val subsequent = working.drop(working.indexOf(peak) + 1).filter { (it.weight ?: 0.0) > 0 }
+    if (atPeak.size == 1 && subsequent.isNotEmpty()) {
+        val floor = peak.targetReps.substringBefore('-').trim().toIntOrNull()
+        val missed = floor != null && (peak.actualReps ?: 0) < floor
+        val repeatedDrop = subsequent.size >= 2 && subsequent.all { requireNotNull(it.weight) <= load * 0.90 }
+        if (missed || (peak.setRir?.let { it < targetRir } ?: repeatedDrop)) {
+            return assess(subsequent, corrected = true)
+        }
+    }
+    return assess(working, corrected = false)
 }
 
 internal fun laneTargetRir(intent: IntensityPrescriptionIntent, goal: String?): Int = when (intent) {
@@ -647,6 +690,9 @@ private data class ExercisePerformance(
     val plateauState: PlateauState,
     val relativeTrendPercent: Double,
     val confidenceScore: Double,
+    val corrected: Boolean = false,
+    val hardAttempt: Boolean = false,
+    val insufficientReserve: Boolean = false,
 )
 
 private enum class PlateauState {
@@ -1390,6 +1436,11 @@ class WorkoutGenerationFacade(
             if (isCounterweight(evaluation.exercise.name, evaluation.exercise.equipment)) {
                 append(" Log assistance. Less assistance means more resistance.")
             }
+            if (evaluation.performance.corrected) {
+                append(" Based on the lighter sets after a heavy attempt.")
+            } else if (evaluation.performance.hardAttempt) {
+                append(" Adjusted for fewer reps in reserve than planned.")
+            }
             if (progression == "HOLD_AT_CEILING") {
                 append(" The next available weight exceeds a 10% step. Keep the current weight and consolidate reps.")
             } else if (progression == "REDUCE_REPS") {
@@ -1415,6 +1466,7 @@ class WorkoutGenerationFacade(
             add("lane=${evaluation.performance.laneCategory.storageKey.lowercase()}")
             add("target_rir=${evaluation.performance.targetRir}")
             add("progression=${progression.lowercase()}")
+            if (evaluation.performance.corrected) add("corrected_load=true")
             if (evaluation.performance.usingCrossLaneAnchor) add("cross_lane_anchor=true")
             if (evaluation.performance.crossLaneActive) add("cross_lane_active=true")
             if (evaluation.performance.effortCreepDetected) add("effort_creep_guard=true")
@@ -1692,7 +1744,8 @@ class WorkoutGenerationFacade(
         val activeSessions = if (usingCrossLaneAnchor) otherLaneSessions else sameLaneSessions
 
         val latest = activeSessions.first()
-        val latestWorkingSets = filterWorkingHistoricalSets(latest.second)
+        val evidence = prescriptionEvidence(latest.second, targetRir)
+        val latestWorkingSets = evidence.sets
         val latestRange = parseRepRange(latestWorkingSets.firstOrNull()?.targetReps ?: latest.second.first().targetReps)
         val latestReps = latestWorkingSets.mapNotNull { it.actualReps }
         val latestMinReps = latestReps.minOrNull()
@@ -1740,7 +1793,7 @@ class WorkoutGenerationFacade(
                 val reps = set.actualReps ?: return@mapNotNull null
                 val weight = set.weight ?: return@mapNotNull null
                 if (reps <= 0 || weight <= 0.0) return@mapNotNull null
-                estimatedOneRepMax(weight = weight, reps = reps, rir = sessionRir)
+                estimatedOneRepMax(weight = weight, reps = reps, rir = set.setRir ?: sessionRir.takeIf { set.effortAppliesToSet })
             }
         }
         val recentWeights = activeSessions.take(3)
@@ -1752,7 +1805,7 @@ class WorkoutGenerationFacade(
 
         // Effort creep & RIR improvement against immediately preceding session in the same lane
         val previous = activeSessions.getOrNull(1)
-        val previousWorkingSets = previous?.let { filterWorkingHistoricalSets(it.second) }.orEmpty()
+        val previousWorkingSets = previous?.let { prescriptionEvidence(it.second, targetRir).sets }.orEmpty()
         val previousRir = previousWorkingSets.firstNotNullOfOrNull { it.lastSetRir }
             ?: previous?.second?.firstNotNullOfOrNull { it.lastSetRir }
         val previousAvgReps = previousWorkingSets.mapNotNull { it.actualReps }.takeIf { it.isNotEmpty() }?.average()
@@ -1860,6 +1913,9 @@ class WorkoutGenerationFacade(
             crossLaneActive = crossLaneActive,
             stableTrainingMax = stableTrainingMax,
             latestWorkingWeight = latestWorkingWeight,
+            corrected = evidence.corrected,
+            hardAttempt = evidence.hardAttempt,
+            insufficientReserve = evidence.insufficientReserve,
             recentBestWeight = recentBestWeight,
             recentBestEstimated1Rm = recentBestEstimated1Rm,
             latestTargetRange = latestRange,
@@ -1901,6 +1957,8 @@ class WorkoutGenerationFacade(
         if (performance.latestMissedTargets) {
             return if (performance.heavyPreFatigue) "HOLD_STEADY" else "REGRESS_LOAD"
         }
+        if (performance.insufficientReserve) return "REGRESS_LOAD"
+        if (performance.corrected || performance.hardAttempt) return "REPEAT_AT_FLOOR"
         if (muscleState.readinessScore < config.lowReadinessFloor) return "HOLD_STEADY"
         if (muscleState.volumeStatus == GeneratorVolumeStatus.ABOVE_MRV) return "HOLD_STEADY"
         if (performance.effortCreepDetected) return "HOLD_STEADY"
@@ -2237,7 +2295,7 @@ class WorkoutGenerationFacade(
         val stimulusWeight = set.actualReps?.let(::repStimulusWeight)
             ?: if (set.hasLoggedWorkUnitSignal()) config.defaultUnknownEffortWeight else return 0.0
         val effortWeight = if (set.effortAppliesToSet) {
-            resolveEffortWeight(set.lastSetRir)
+            resolveEffortWeight(set.setRir ?: set.lastSetRir)
         } else {
             config.defaultUnknownEffortWeight
         }
@@ -2430,7 +2488,7 @@ class WorkoutGenerationFacade(
             val reps = set.actualReps ?: return@mapNotNull null
             val weight = set.weight ?: return@mapNotNull null
             if (reps <= 0 || weight <= 0.0) return@mapNotNull null
-            estimatedOneRepMax(weight = weight, reps = reps, rir = sessionRir)
+            estimatedOneRepMax(weight = weight, reps = reps, rir = set.setRir ?: sessionRir.takeIf { set.effortAppliesToSet })
         }
         if (e1rms.isNotEmpty()) {
             val top = e1rms.maxOrNull() ?: 0.0

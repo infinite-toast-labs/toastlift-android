@@ -15,6 +15,7 @@ class FeatureConfigTest {
         assertTrue(config.aiEnabled)
         assertTrue(config.library.aiSearch)
         assertTrue(config.generate.aiSearch)
+        assertTrue(config.global.setEffort)
         assertTrue(config.global.customExercises)
         assertTrue(config.generate.customExercises)
         assertTrue(config.library.customExercises)

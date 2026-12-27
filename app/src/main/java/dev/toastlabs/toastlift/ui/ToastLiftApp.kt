@@ -303,6 +303,8 @@ import dev.toastlabs.toastlift.data.RecommendationBias
 import dev.toastlabs.toastlift.data.RestTimerNotificationContract
 import dev.toastlabs.toastlift.data.SessionExercise
 import dev.toastlabs.toastlift.data.SessionSet
+import dev.toastlabs.toastlift.data.laneTargetRir
+import dev.toastlabs.toastlift.data.toPrescriptionIntent
 import dev.toastlabs.toastlift.data.SessionOutcomeTier
 import dev.toastlabs.toastlift.data.SkippedExerciseFeedbackPrompt
 import dev.toastlabs.toastlift.data.TemplateSummary
@@ -1322,7 +1324,7 @@ fun ToastLiftApp(
                     onDismissRestTimer = viewModel::dismissFinishedRestTimer,
                     onTogglePauseSession = viewModel::toggleSessionPause,
                     onUpdateIntensityCategory = viewModel::updateActiveSessionIntensityCategory,
-                    onUpdateExerciseRir = viewModel::updateSessionExerciseRepsInReserve,
+                    onUpdateSetRir = if (featureConfig.global.setEffort) viewModel::updateSetRir else null,
                     onFinishExercise = viewModel::finishSessionExercise,
                     onCompleteSession = viewModel::completeSession,
                     onCancel = viewModel::cancelSession,
@@ -1769,6 +1771,7 @@ fun ToastLiftApp(
                     onSelectViewMode = viewModel::setExerciseHistoryViewMode,
                     birdsEyeSortOrder = state.exerciseHistoryBirdsEyeSortOrder,
                     onToggleBirdsEyeSortOrder = viewModel::toggleExerciseHistoryBirdsEyeSortOrder,
+                    onEditRir = if (featureConfig.global.setEffort) viewModel::editHistoricalSetRir else null,
                     onTogglePrOnly = viewModel::setExerciseHistoryPrOnly,
                     onSelectIntensityFilter = viewModel::setExerciseHistoryIntensityFilter,
                     onDismiss = viewModel::closeExerciseHistory,
@@ -13943,7 +13946,7 @@ private fun ActiveSessionScreen(
     onDismissRestTimer: () -> Unit,
     onTogglePauseSession: () -> Unit,
     onUpdateIntensityCategory: (ExerciseIntensityCategory) -> Unit,
-    onUpdateExerciseRir: (Int, Int) -> Unit,
+    onUpdateSetRir: ((Int, Long, Int?) -> Unit)?,
     onFinishExercise: (Int) -> Unit,
     onCompleteSession: () -> Unit,
     onCancel: () -> Unit,
@@ -14108,7 +14111,8 @@ private fun ActiveSessionScreen(
             swipeCompleteEnabled = state.profile?.devSessionSetSwipeCompleteEnabled != false,
             onCancelRestTimer = onCancelRestTimer,
             onDismissRestTimer = onDismissRestTimer,
-            onUpdateExerciseRir = onUpdateExerciseRir,
+            onUpdateSetRir = onUpdateSetRir,
+            goal = state.profile?.goal,
             onFinishExercise = onFinishExercise,
         )
         return
@@ -17390,62 +17394,40 @@ private fun ExerciseDetailBadge(
 }
 
 @Composable
-private fun ExerciseEffortPromptCard(
-    selectedRepsInReserve: Int?,
-    onSelect: (Int) -> Unit,
-) {
-    val choices = listOf(4, 3, 2, 1, 0)
-    val uiColors = LocalUiColors.current
-    FeatureCard(containerColor = MaterialTheme.colorScheme.surface) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Text("Rate Your Last Set", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            Text(
-                "How many more reps could you do?",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+internal fun EffortTarget(category: ExerciseIntensityCategory, goal: String?) {
+    val target = laneTargetRir(category.toPrescriptionIntent(), goal)
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text("${category.label} · Target $target RIR",
+            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text("Leave $target ${if (target == 1) "rep" else "reps"} in reserve. Optional rating · Tap again to clear.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+internal fun SetEffortChoices(setNumber: Int, selected: Int?, onSelect: (Int?) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text("RIR", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(end = 4.dp))
+        (0..5).forEach { value ->
+            val active = selected == value
+            val label = formatRirLabel(value)
+            Surface(
+                selected = active,
+                onClick = { onSelect(if (active) null else value) },
+                modifier = Modifier.weight(1f).height(48.dp).semantics {
+                    contentDescription = "Set $setNumber, $label reps in reserve" + if (active) ", tap to clear" else ""
+                },
+                shape = RoundedCornerShape(12.dp),
+                color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                contentColor = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
             ) {
-                choices.forEach { value ->
-                    val selected = selectedRepsInReserve == value
-                    val containerColor = when (value) {
-                        4, 3 -> uiColors.rirEasy
-                        2 -> uiColors.rirChallenge
-                        1 -> uiColors.rirHard
-                        else -> uiColors.rirMax
-                    }
-                    Surface(
-                        onClick = { onSelect(value) },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (selected) containerColor.copy(alpha = 0.95f) else containerColor.copy(alpha = 0.82f),
-                        border = if (selected) BorderStroke(2.dp, MaterialTheme.colorScheme.onSurface) else null,
-                    ) {
-                        Box(
-                            modifier = Modifier.padding(vertical = 14.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                formatRirLabel(value),
-                                style = MaterialTheme.typography.headlineSmall,
-                                fontWeight = FontWeight.Black,
-                                color = if (value >= 3) uiColors.rirOnEasy else uiColors.rirOnIntense,
-                            )
-                        }
-                    }
+                Box(contentAlignment = Alignment.Center) {
+                    Text(label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text("Too Easy", color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
-                Text("Max Effort", color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -17454,6 +17436,7 @@ private fun ExerciseEffortPromptCard(
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 private fun SessionExerciseDetailScreen(
+    goal: String?,
     exercise: SessionExercise,
     exerciseDetail: ExerciseDetail?,
     performanceStats: ExercisePerformanceStats?,
@@ -17479,13 +17462,12 @@ private fun SessionExerciseDetailScreen(
     swipeCompleteEnabled: Boolean,
     onCancelRestTimer: () -> Unit,
     onDismissRestTimer: () -> Unit,
-    onUpdateExerciseRir: (Int, Int) -> Unit,
+    onUpdateSetRir: ((Int, Long, Int?) -> Unit)?,
     onFinishExercise: (Int) -> Unit,
 ) {
     val allSetsCompleted = exercise.sets.isNotEmpty() && exercise.sets.all { it.completed }
     val completedSets = exercise.sets.count { it.completed }
     val usesCustomWorkUnits = exercise.workUnits.isNotEmpty()
-    val closeExerciseEnabled = !allSetsCompleted || usesCustomWorkUnits || exercise.lastSetRepsInReserve != null
     val heroUtilityColor = if (LocalToastLiftIsDarkTheme.current) {
         DarkSetPendingAccent.start
     } else {
@@ -17518,7 +17500,6 @@ private fun SessionExerciseDetailScreen(
             if (allSetsCompleted) {
                 Button(
                     onClick = { onFinishExercise(exerciseIndex) },
-                    enabled = usesCustomWorkUnits || exercise.lastSetRepsInReserve != null,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(16.dp),
@@ -17562,7 +17543,6 @@ private fun SessionExerciseDetailScreen(
                             onBack()
                         }
                     },
-                    enabled = closeExerciseEnabled,
                     modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
                 ) {
                     Icon(imageVector = Icons.Rounded.Close, contentDescription = "Back to workout")
@@ -17653,6 +17633,11 @@ private fun SessionExerciseDetailScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                if (!usesCustomWorkUnits && onUpdateSetRir != null) {
+                    item(key = "target-effort") {
+                        EffortTarget(exercise.intensityCategory, goal)
+                    }
+                }
                 if (targetRationale != null && !usesCustomWorkUnits) {
                     item(key = "active-target-rationale") {
                         ActiveExerciseTargetRationalePill(rationale = targetRationale)
@@ -17709,6 +17694,9 @@ private fun SessionExerciseDetailScreen(
                         onToggleComplete = onToggleComplete,
                         onDeleteSet = onDeleteSet,
                     )
+                    if (set.completed && !usesCustomWorkUnits && onUpdateSetRir != null) {
+                        SetEffortChoices(set.setNumber, set.setRir) { onUpdateSetRir(exerciseIndex, set.id, it) }
+                    }
                 }
                 item {
                     Text(
@@ -17718,14 +17706,6 @@ private fun SessionExerciseDetailScreen(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                     )
-                }
-                if (allSetsCompleted && !usesCustomWorkUnits) {
-                    item {
-                        ExerciseEffortPromptCard(
-                            selectedRepsInReserve = exercise.lastSetRepsInReserve,
-                            onSelect = { onUpdateExerciseRir(exerciseIndex, it) },
-                        )
-                    }
                 }
                 item {
                     Spacer(modifier = Modifier.height(90.dp))
@@ -18736,7 +18716,7 @@ private fun formatEntryDate(completedAtUtc: String): String =
             .format(DateTimeFormatter.ofPattern("MMM d, yyyy"))
     }.getOrElse { completedAtUtc.replace("T", " ").removeSuffix("Z") }
 
-private fun formatRirLabel(repsInReserve: Int): String = if (repsInReserve >= 4) "4+" else repsInReserve.toString()
+private fun formatRirLabel(repsInReserve: Int): String = if (repsInReserve >= 5) "5+" else repsInReserve.toString()
 
 private fun formatRpeLabel(rpe: Double): String {
     val rounded = kotlin.math.round(rpe * 10.0) / 10.0
@@ -19816,6 +19796,7 @@ internal fun exerciseHistoryEmptyState(detail: ExerciseHistoryDetail): ExerciseH
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun ExerciseHistorySheet(
+    onEditRir: ((Long, Int?) -> Unit)?,
     detail: ExerciseHistoryDetail,
     trend: ExerciseTrendPresentation?,
     sparkline: ExerciseMicroSparkline?,
@@ -19897,7 +19878,7 @@ private fun ExerciseHistorySheet(
                 }
             } else {
                 detail.entries.forEach { entry ->
-                    ExerciseHistoryEntryCard(entry = entry)
+                    ExerciseHistoryEntryCard(entry = entry, onEditRir = onEditRir)
                 }
                 if (liveExercise != null) {
                     ExerciseHistoryLiveEntryCard(
@@ -20045,7 +20026,10 @@ private fun ExerciseVideosSheet(detail: ExerciseVideoLinks, onDismiss: () -> Uni
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ExerciseHistoryEntryCard(entry: dev.toastlabs.toastlift.data.ExerciseHistoryEntry) {
+private fun ExerciseHistoryEntryCard(
+    entry: dev.toastlabs.toastlift.data.ExerciseHistoryEntry,
+    onEditRir: ((Long, Int?) -> Unit)?,
+) {
     FeatureCard(containerColor = MaterialTheme.colorScheme.surface) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(formatEntryDate(entry.workoutOccurredAtUtc), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -20088,6 +20072,18 @@ private fun ExerciseHistoryEntryCard(entry: dev.toastlabs.toastlift.data.Exercis
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium,
                         )
+                        if (set.performedSetId != null && onEditRir != null) {
+                            var editing by remember(set.performedSetId) { mutableStateOf(false) }
+                            TextButton(onClick = { editing = !editing }) {
+                                Text(set.setRir?.let { "RIR ${formatRirLabel(it)} · Edit" } ?: "Add RIR")
+                            }
+                            if (editing) {
+                                SetEffortChoices(set.setNumber, set.setRir) {
+                                    onEditRir(set.performedSetId, it)
+                                    editing = false
+                                }
+                            }
+                        }
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),

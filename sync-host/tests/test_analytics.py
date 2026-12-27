@@ -101,7 +101,7 @@ class AnalyticsTests(unittest.TestCase):
                     "intensity_category": "HEAVY",
                     "sets": [
                         {"set_number": 1, "target_reps": "6-8", "actual_reps": 15, "weight_value": 40.0, "is_completed": True},  # warmup filtered out (< 80% of 60)
-                        {"set_number": 2, "target_reps": "6-8", "actual_reps": 8, "weight_value": 60.0, "is_completed": True},
+                        {"set_number": 2, "target_reps": "6-8", "actual_reps": 8, "weight_value": 60.0, "set_rir": 0, "is_completed": True},
                     ],
                 },
                 {
@@ -233,6 +233,9 @@ class AnalyticsTests(unittest.TestCase):
         self.assertEqual(detail["session"]["template_snapshot"]["revision"], 2)
         self.assertEqual(len(detail["session"]["exercises"]), 4)
         self.assertEqual(detail["session"]["exercises"][0]["last_set_rpe"], 8.0)
+        sets = detail["session"]["exercises"][0]["sets"]
+        self.assertIsNone(sets[0]["set_rir"])
+        self.assertEqual(sets[1]["set_rir"], 0)
 
 
 if __name__ == "__main__":

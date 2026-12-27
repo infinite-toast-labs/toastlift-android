@@ -1247,6 +1247,11 @@ internal fun reconcileSessionExerciseCompletionState(
     }
 }
 
+internal fun SessionExercise.withLoggedSets(updated: List<SessionSet>): SessionExercise {
+    val last = updated.lastOrNull { it.completed }
+    return copy(sets = updated, lastSetRepsInReserve = last?.setRir)
+}
+
 internal fun reorderActiveSessionSets(
     sets: List<SessionSet>,
     prioritizedCompletedSetId: Long? = null,
@@ -1293,7 +1298,7 @@ internal fun logNextSessionSetInActiveSession(
     updatedExercises[exerciseIndex] = reconcileSessionExerciseCompletionState(
         exercises = resumedSession.exercises,
         exerciseIndex = exerciseIndex,
-        updatedExercise = exercise.copy(sets = reorderedSets),
+        updatedExercise = exercise.withLoggedSets(reorderedSets),
         promoteForLoggedSet = true,
     )
     return resumedSession.copy(exercises = updatedExercises)
@@ -1318,7 +1323,7 @@ internal fun logAllSessionSetsInActiveSession(
     updatedExercises[exerciseIndex] = reconcileSessionExerciseCompletionState(
         exercises = resumedSession.exercises,
         exerciseIndex = exerciseIndex,
-        updatedExercise = exercise.copy(sets = updatedSets),
+        updatedExercise = exercise.withLoggedSets(updatedSets),
         promoteForLoggedSet = updatedSets.any(SessionSet::completed),
     )
     return resumedSession.copy(exercises = updatedExercises)
@@ -1610,7 +1615,7 @@ private fun historicalMuscleContributions(set: HistoricalExerciseSet): List<Pair
 private fun historicalStimulus(set: HistoricalExerciseSet): Double {
     val reps = set.actualReps ?: parseRepRangeMidpoint(set.targetReps)
     val repWeight = reps?.let(::historicalRepStimulusWeight) ?: 0.8
-    val effortWeight = historicalEffortWeight(set.lastSetRir)
+    val effortWeight = historicalEffortWeight(set.setRir ?: set.lastSetRir.takeIf { set.effortAppliesToSet })
     val completionWeight = if (set.completed) 1.0 else 0.35
     val compoundBonus = if (normalizeAnalyticsValue(set.classification).contains("compound")) 1.08 else 1.0
     return repWeight * effortWeight * completionWeight * compoundBonus
@@ -3655,6 +3660,23 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
     fun setExerciseHistoryIntensityFilter(intensityFilter: ExerciseIntensityFilter) {
         val currentDetail = uiState.selectedExerciseHistory ?: return
         if (currentDetail.intensityFilter == intensityFilter) return
+        reloadExerciseHistory(currentDetail, intensityFilter)
+    }
+
+    fun editHistoricalSetRir(setId: Long, rir: Int?) {
+        val detail = uiState.selectedExerciseHistory ?: return
+        if (!featureConfig.global.setEffort || (rir != null && rir !in 0..5)) return
+        if (detail.entries.none { entry -> entry.workingSets.any { it.performedSetId == setId } }) return
+        viewModelScope.launch(Dispatchers.IO) {
+            container.workoutRepository.updateHistoricalSetRir(detail.exerciseId, setId, rir)
+            container.hostSnapshotSyncClient.enqueueUpload("workout_edited")
+            val current = uiState.selectedExerciseHistory ?: return@launch
+            if (current.exerciseId == detail.exerciseId) reloadExerciseHistory(current, current.intensityFilter)
+            if (uiState.activeSession != null) loadActiveExercisePerformanceStats(detail.exerciseId)
+        }
+    }
+
+    private fun reloadExerciseHistory(currentDetail: ExerciseHistoryDetail, intensityFilter: ExerciseIntensityFilter) {
         val units = uiState.profile?.units ?: "imperial"
         viewModelScope.launch(Dispatchers.IO) {
             val detail = container.workoutRepository.loadExerciseHistory(
@@ -3673,6 +3695,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
                 equipment = exerciseDetail?.summary?.equipment,
                 units = units,
             )
+            if (uiState.selectedExerciseHistory?.exerciseId != currentDetail.exerciseId) return@launch
             uiState = uiState.copy(
                 selectedExerciseHistory = detail,
                 selectedExerciseTrend = trend,
@@ -4943,6 +4966,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
         val willCompleteSet = !targetSet.completed
         updatedSets[setIndex] = targetSet.copy(
             completed = willCompleteSet,
+            setRir = null,
             completedAtUtc = if (willCompleteSet) Instant.now().toString() else null,
         )
         val prioritizedSetId = updatedSets[setIndex].id.takeIf { updatedSets[setIndex].completed }
@@ -4950,10 +4974,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
             sets = updatedSets,
             prioritizedCompletedSetId = prioritizedSetId,
         )
-        updatedExercises[exerciseIndex] = exercise.copy(
-            sets = reorderedSets,
-            lastSetRepsInReserve = exercise.lastSetRepsInReserve.takeIf { reorderedSets.all { it.completed } },
-        )
+        updatedExercises[exerciseIndex] = exercise.withLoggedSets(reorderedSets)
         updatedExercises[exerciseIndex] = reconcileSessionExerciseCompletionState(
             exercises = session.exercises,
             exerciseIndex = exerciseIndex,
@@ -5046,10 +5067,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
             recommendationConfidence = template?.recommendationConfidence,
             completed = false,
         )
-        updatedExercises[exerciseIndex] = exercise.copy(
-            sets = updatedSets,
-            lastSetRepsInReserve = null,
-        )
+        updatedExercises[exerciseIndex] = exercise.withLoggedSets(updatedSets)
         updatedExercises[exerciseIndex] = reconcileSessionExerciseCompletionState(
             exercises = session.exercises,
             exerciseIndex = exerciseIndex,
@@ -5070,10 +5088,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
         val updatedSets = exercise.sets
             .filterIndexed { index, _ -> index != setIndex }
             .mapIndexed { index, set -> set.copy(setNumber = index + 1) }
-        updatedExercises[exerciseIndex] = exercise.copy(
-            sets = updatedSets,
-            lastSetRepsInReserve = exercise.lastSetRepsInReserve.takeIf { updatedSets.all { it.completed } },
-        )
+        updatedExercises[exerciseIndex] = exercise.withLoggedSets(updatedSets)
         updatedExercises[exerciseIndex] = reconcileSessionExerciseCompletionState(
             exercises = session.exercises,
             exerciseIndex = exerciseIndex,
@@ -5256,11 +5271,15 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
         uiState = uiState.copy(restTimer = null)
     }
 
-    fun updateSessionExerciseRepsInReserve(exerciseIndex: Int, repsInReserve: Int) {
+    fun updateSetRir(exerciseIndex: Int, setId: Long, rir: Int?) {
+        if (!featureConfig.global.setEffort || (rir != null && rir !in 0..5)) return
         val session = uiState.activeSession ?: return
         val updatedExercises = session.exercises.toMutableList()
-        val exercise = updatedExercises[exerciseIndex]
-        updatedExercises[exerciseIndex] = exercise.copy(lastSetRepsInReserve = repsInReserve)
+        val exercise = updatedExercises.getOrNull(exerciseIndex) ?: return
+        if (exercise.workUnits.isNotEmpty() || exercise.sets.none { it.id == setId && it.completed }) return
+        updatedExercises[exerciseIndex] = exercise.withLoggedSets(exercise.sets.map {
+            if (it.id == setId) it.copy(setRir = rir) else it
+        })
         val updatedSession = session.copy(exercises = updatedExercises)
         uiState = uiState.copy(activeSession = updatedSession)
         persistActiveSessionState(session = updatedSession)
@@ -5269,8 +5288,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
     fun finishSessionExercise(exerciseIndex: Int) {
         val session = uiState.activeSession ?: return
         val exercise = session.exercises.getOrNull(exerciseIndex) ?: return
-        val needsEffortRating = exercise.workUnits.isEmpty()
-        if (exercise.sets.isEmpty() || exercise.sets.any { !it.completed } || (needsEffortRating && exercise.lastSetRepsInReserve == null)) return
+        if (exercise.sets.isEmpty() || exercise.sets.any { !it.completed }) return
         uiState = uiState.copy(activeSessionExerciseIndex = null)
         persistActiveSessionState(selectedExerciseIndex = null)
     }

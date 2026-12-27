@@ -274,6 +274,9 @@ def _validate_completed_workouts(workouts: list[dict[str, Any]]) -> tuple[int, i
                     raise ValidationError(
                         f"completed_workouts[{idx}].exercises[{e_idx}].sets[{s_idx}].weight_value must be numeric."
                     )
+                rir = s.get("set_rir")
+                if rir is not None and (not _is_int(rir) or not 0 <= rir <= 5):
+                    raise ValidationError("set_rir must be an integer between 0 and 5.")
                 actual_reps = s.get("actual_reps")
                 if actual_reps is not None and not _is_int(actual_reps):
                     raise ValidationError(

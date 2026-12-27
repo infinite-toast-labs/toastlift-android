@@ -8,6 +8,12 @@ import java.time.Instant
 
 private const val MAX_LEARNED_RECOMMENDATION_DELTA = 3.0
 
+private fun List<SessionSet>.restoreLegacyEffort(lastRir: Int?): List<SessionSet> {
+    if (lastRir == null || any { it.setRir != null }) return this
+    val last = indexOfLast { it.completed }
+    return mapIndexed { index, set -> if (index == last) set.copy(setRir = lastRir) else set }
+}
+
 internal data class ExerciseHistoryRow(
     val completedAtUtc: String,
     val workoutTitle: String,
@@ -21,6 +27,8 @@ internal data class ExerciseHistoryRow(
     val startedAtUtc: String = completedAtUtc,
     val intensityCategory: ExerciseIntensityCategory = ExerciseIntensityCategory.STANDARD,
     val assisted: Boolean = false,
+    val performedSetId: Long? = null,
+    val setRir: Int? = null,
 ) {
     val workoutOccurredAtUtc: String
         get() = resolveWorkoutOccurrenceAtUtc(startedAtUtc, completedAtUtc)
@@ -88,6 +96,8 @@ internal fun buildExerciseHistoryDetail(
                         isRepPr = repPr,
                         isWeightPr = weightPr,
                         isVolumePr = volumePr,
+                        performedSetId = row.performedSetId,
+                        setRir = row.setRir ?: row.lastSetRepsInReserve.takeIf { row.setNumber == sets.maxOf { it.setNumber } },
                     )
                 }
             val displayWorkingSets = workingSets.asReversed()
@@ -162,6 +172,8 @@ internal fun buildExercisePerformanceStats(
         .maxByOrNull { it.first }
     val previousSessionSets = previousSessionKey
         ?.let { sessionKey ->
+            val finalNumber = rows.filter { it.hasLoggedRepSignal() && (it.workoutOccurredAtUtc to it.workoutTitle) == sessionKey }
+                .maxOf { it.setNumber }
             weightedRows
                 .filter { row -> row.workoutOccurredAtUtc to row.workoutTitle == sessionKey }
                 .groupBy(ExerciseHistoryRow::setNumber)
@@ -174,7 +186,7 @@ internal fun buildExercisePerformanceStats(
                         setNumber = setNumber,
                         weight = bestRow.weight ?: 0.0,
                         reps = bestRow.reps ?: 0,
-                        repsInReserve = bestRow.lastSetRepsInReserve,
+                        repsInReserve = bestRow.setRir ?: bestRow.lastSetRepsInReserve.takeIf { setNumber == finalNumber },
                     )
                 }
         }
@@ -556,8 +568,8 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                         INSERT INTO performed_sets (
                             performed_exercise_id, set_number, target_reps, recommended_reps,
                             recommended_weight_value, actual_reps, weight_value, is_completed,
-                            recommendation_source, recommendation_confidence, completed_at_utc, work_unit_values_json
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            recommendation_source, recommendation_confidence, completed_at_utc, work_unit_values_json, set_rir
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """.trimIndent(),
                         arrayOf(
                             performedExerciseId,
@@ -572,6 +584,7 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                             set.recommendationConfidence,
                             set.completedAtUtc,
                             encodeWorkUnitValues(set.workUnitValues),
+                            set.setRir.takeIf { set.completed },
                         ),
                     )
                 }
@@ -694,8 +707,8 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                         INSERT INTO active_sets (
                             active_exercise_id, set_stable_id, set_number, target_reps, recommended_reps,
                             recommended_weight_value, actual_reps, weight_value, is_completed,
-                            recommendation_source, recommendation_confidence, completed_at_utc, work_unit_values_json
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            recommendation_source, recommendation_confidence, completed_at_utc, work_unit_values_json, set_rir
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """.trimIndent(),
                         arrayOf(
                             activeExerciseId,
@@ -711,6 +724,7 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                             set.recommendationConfidence,
                             set.completedAtUtc,
                             encodeWorkUnitValues(set.workUnitValues),
+                            set.setRir.takeIf { set.completed },
                         ),
                     )
                 }
@@ -789,7 +803,7 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                             recommendation_source,
                             recommendation_confidence,
                             completed_at_utc,
-                            work_unit_values_json
+                            work_unit_values_json, set_rir
                         FROM active_sets
                         WHERE active_exercise_id = ?
                         ORDER BY set_number
@@ -812,6 +826,7 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                                         recommendationConfidence = if (setCursor.isNull(9)) null else setCursor.getDouble(9),
                                         completedAtUtc = setCursor.getStringOrNull(10),
                                         workUnitValues = decodeWorkUnitValues(setCursor.getStringOrNull(11)),
+                                        setRir = if (setCursor.isNull(12)) null else setCursor.getInt(12),
                                     ),
                                 )
                             }
@@ -831,7 +846,7 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                             fruitIcon = cursor.getStringOrNull(10),
                             intensityCategory = parseExerciseIntensityCategory(cursor.getStringOrNull(11)),
                             workUnits = catalogRepository.loadExerciseWorkUnits(cursor.getLong(1)),
-                            sets = sets,
+                            sets = sets.restoreLegacyEffort(if (cursor.isNull(8)) null else cursor.getInt(8)),
                         ),
                     )
                 }
@@ -1089,8 +1104,8 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                         INSERT INTO abandoned_sets (
                             abandoned_exercise_id, set_stable_id, set_number, target_reps, recommended_reps,
                             recommended_weight_value, actual_reps, weight_value, is_completed,
-                            recommendation_source, recommendation_confidence, completed_at_utc, work_unit_values_json
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            recommendation_source, recommendation_confidence, completed_at_utc, work_unit_values_json, set_rir
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """.trimIndent(),
                         arrayOf(
                             abandonedExerciseId,
@@ -1106,6 +1121,7 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                             set.recommendationConfidence,
                             set.completedAtUtc,
                             encodeWorkUnitValues(set.workUnitValues),
+                            set.setRir.takeIf { set.completed },
                         ),
                     )
                 }
@@ -1182,7 +1198,7 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                             recommendation_source,
                             recommendation_confidence,
                             completed_at_utc,
-                            work_unit_values_json
+                            work_unit_values_json, set_rir
                         FROM abandoned_sets
                         WHERE abandoned_exercise_id = ?
                         ORDER BY set_number
@@ -1205,6 +1221,7 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                                         recommendationConfidence = if (setCursor.isNull(9)) null else setCursor.getDouble(9),
                                         completedAtUtc = setCursor.getStringOrNull(10),
                                         workUnitValues = decodeWorkUnitValues(setCursor.getStringOrNull(11)),
+                                        setRir = if (setCursor.isNull(12)) null else setCursor.getInt(12),
                                     ),
                                 )
                             }
@@ -1223,7 +1240,7 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                             fruitIcon = cursor.getStringOrNull(9),
                             intensityCategory = parseExerciseIntensityCategory(cursor.getStringOrNull(10)),
                             workUnits = catalogRepository.loadExerciseWorkUnits(cursor.getLong(1)),
-                            sets = sets,
+                            sets = sets.restoreLegacyEffort(if (cursor.isNull(8)) null else cursor.getInt(8)),
                         ),
                     )
                 }
@@ -2684,6 +2701,34 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
         return buildExercisePerformanceStats(loadExerciseHistoryRows(exerciseId))
     }
 
+    fun updateHistoricalSetRir(exerciseId: Long, setId: Long, rir: Int?) {
+        require(rir == null || rir in 0..5)
+        val db = database.open()
+        db.beginTransaction()
+        try {
+            val args = arrayOf(setId.toString(), exerciseId.toString())
+            val performedId = db.rawQuery(
+                """SELECT pe.performed_exercise_id FROM performed_sets ps
+                   JOIN performed_exercises pe USING (performed_exercise_id)
+                   WHERE ps.performed_set_id = ? AND pe.exercise_id = ? AND ps.is_completed = 1""",
+                args,
+            ).use { if (it.moveToFirst()) it.getLong(0) else return }
+            db.execSQL("UPDATE performed_sets SET set_rir = ? WHERE performed_set_id = ?", arrayOf(rir, setId))
+            // Older clients read only the exercise summary. Never copy an earlier set into it.
+            db.execSQL(
+                """UPDATE performed_exercises SET last_set_reps_in_reserve = ?, last_set_rpe = ?
+                   WHERE performed_exercise_id = ? AND ? = (
+                     SELECT ps.performed_set_id FROM performed_sets ps
+                     WHERE ps.performed_exercise_id = ? AND ${loggedRepSignalClause()}
+                     ORDER BY ps.set_number DESC LIMIT 1)""",
+                arrayOf(rir, rir?.let { 10.0 - it }, performedId, setId, performedId),
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     private fun loadExerciseHistoryRows(exerciseId: Long): List<ExerciseHistoryRow> {
         val rows = database.open().rawQuery(
             """
@@ -2699,7 +2744,8 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                 ps.weight_value,
                 ps.is_completed,
                 COALESCE(pe.intensity_category, 'STANDARD'),
-                CASE WHEN $counterweightSql THEN 1 ELSE 0 END
+                CASE WHEN $counterweightSql THEN 1 ELSE 0 END,
+                ps.performed_set_id, ps.set_rir
             FROM performed_workouts pw
             INNER JOIN performed_exercises pe ON pe.performed_workout_id = pw.performed_workout_id
             INNER JOIN performed_sets ps ON ps.performed_exercise_id = pe.performed_exercise_id
@@ -2724,6 +2770,8 @@ class WorkoutRepository(private val database: ToastLiftDatabase, private val cat
                             weight = if (cursor.isNull(8)) null else cursor.getDouble(8),
                             isCompleted = cursor.getInt(9) == 1,
                             assisted = cursor.getInt(11) == 1,
+                            performedSetId = cursor.getLong(12),
+                            setRir = if (cursor.isNull(13)) null else cursor.getInt(13),
                             intensityCategory = parseExerciseIntensityCategory(cursor.getStringOrNull(10)),
                         ),
                     )

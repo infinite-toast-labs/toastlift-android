@@ -964,6 +964,48 @@ class WorkoutGenerationFacadeTest {
         assertTrue(exercise.decisionTrace.contains("work_units=direct_history"))
     }
 
+    @Test
+    fun exploratoryHeavyRowUsesCorrectionsEvenWithoutPerSetRatings() {
+        val row = candidate(2, "Seated Row", "Back", "Machine", movementPatterns = listOf("Horizontal Pull"))
+        val request = templateRequest(listOf(1, 2)).copy(
+            profile = profile(goal = "Hypertrophy", durationMinutes = 90),
+            focus = "pull_day", intensityIntent = IntensityPrescriptionIntent.HEAVY,
+            availableEquipment = setOf("Machine"),
+            candidates = listOf(row.copy(id = 1, name = "Pulldown"), row),
+        )
+        fun set(n: Int, load: Double, reps: Int, rir: Int? = null) =
+            historySet(2, "2026-03-10T12:00:00Z", "Back", row.movementPatterns, reps, load,
+                targetReps = "6-10", lastSetRir = 1, effortAppliesToSet = n == 3 || rir != null)
+                .copy(setNumber = n, setRir = rir, intensityCategory = ExerciseIntensityCategory.HEAVY)
+        val history = listOf(set(1, 125.0, 3), set(2, 90.0, 4), set(3, 85.0, 4))
+        fun next(sets: List<HistoricalExerciseSet>) = facade.generate(request.copy(history = sets)).exercises.last()
+        for (sets in listOf(history, history.reversed(), listOf(set(1, 125.0, 3, 0)) + history.drop(1))) {
+            val result = next(sets)
+            assertEquals(85.0, result.suggestedWeight)
+            assertTrue("corrected_load=true" in result.decisionTrace)
+            assertEquals("REGRESS_LOAD", result.overloadStrategy)
+        }
+        val exercise = WorkoutExercise(2, row.name, row.bodyRegion, "Back", "Machine", 3, "6-10", 90, "")
+        val direct = ExercisePrescriptionEngine().prescribe(ExercisePrescriptionRequest(
+            exercise, null, request.profile, history, intensityCategory = ExerciseIntensityCategory.HEAVY))
+        assertEquals(85.0, direct.recommendedWeight)
+        assertEquals(6, direct.recommendedRepCount)
+        val hard = listOf(set(1, 100.0, 6, 0), set(2, 95.0, 6), set(3, 95.0, 6, 2))
+        assertEquals(95.0, next(hard).suggestedWeight)
+        assertEquals(100.0, next(hard.map { it.copy(setRir = 2) }).suggestedWeight)
+        assertEquals(100.0, next(hard.map { it.copy(weight = 100.0, setRir = 2) }).suggestedWeight)
+        val lateFatigue = listOf(set(1, 100.0, 8, 2), set(2, 100.0, 7, 2), set(3, 100.0, 6, 0))
+        assertEquals(100.0, next(lateFatigue).suggestedWeight)
+        assertEquals("REPEAT_AT_FLOOR", next(lateFatigue).overloadStrategy)
+        assertEquals(95.0, next(listOf(set(1, 100.0, 6, 0))).suggestedWeight)
+        assertEquals(100.0, next(listOf(set(1, 100.0, 9, 0))).suggestedWeight)
+        val ramp = listOf(set(1, 50.0, 6), set(2, 100.0, 6), set(3, 70.0, 6))
+        assertEquals(listOf(100.0, 70.0), filterWorkingHistoricalSets(ramp).map { it.weight })
+        assertFalse(prescriptionEvidence(ramp, 2).corrected)
+        val assisted = history.map { it.copy(exerciseName = "Assisted Pull-up Machine", equipment = "Machine") }
+        assertEquals(assisted, prescriptionEvidence(assisted, 2).sets)
+    }
+
     private fun templateRequest(ids: List<Long>, minutes: Int = 45) = WorkoutGenerationRequest(
         profile = profile(goal = "Strength", durationMinutes = minutes),
         splitProgramName = "Upper/Lower", focus = "upper_body", locationName = "Gym",
