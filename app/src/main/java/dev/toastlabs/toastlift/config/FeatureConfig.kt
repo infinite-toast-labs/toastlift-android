@@ -52,6 +52,7 @@ data class AppFeatureConfig(
     data class Generate(
         val adHocGenerator: Boolean = true,
         val workoutEditing: Boolean = true,
+        val swapHistory: Boolean = false,
         val manualBuilder: Boolean = true,
         val savedTemplates: Boolean = true,
         val exerciseTemplates: Boolean = false,
@@ -155,6 +156,7 @@ object FeatureConfigLoader {
             generate = AppFeatureConfig.Generate(
                 adHocGenerator = generate.boolean("adHocGenerator", fallback.generate.adHocGenerator),
                 workoutEditing = generate.boolean("workoutEditing", fallback.generate.workoutEditing),
+                swapHistory = generate.boolean("swapHistory", fallback.generate.swapHistory),
                 manualBuilder = generate.boolean("manualBuilder", fallback.generate.manualBuilder),
                 exerciseTemplates = generate.boolean("exerciseTemplates", fallback.generate.exerciseTemplates),
                 savedTemplates = generate.boolean("savedTemplates", fallback.generate.savedTemplates),

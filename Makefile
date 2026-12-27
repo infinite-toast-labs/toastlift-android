@@ -43,6 +43,7 @@ EMULATOR_ADB := android-emulator-adb
 
 help:
 	@echo "Targets:"
+	@echo "  make verify-swap                  - Check Swap Workout history, UI and Android variants"
 	@echo "  make verify-effort                - Check prescription, set logging, UI and backup compatibility"
 	@echo "  make verify-templates             - Test and lint exercise templates and compile device tests"
 	@echo "  make check-version                - Validate version.txt and its Android versionCode mapping"
@@ -565,6 +566,10 @@ ship-apk:
 	out="dist/toastlift-v$$(cat version.txt)-$$short"; \
 	scripts/write_zstore_provenance.sh "$(ZSTORE_APK)" "$$commit" "$$(sed -n 's/^APPREVEAL_COMMIT=//p' ci/android-ci.env)" "$$out"; \
 	cp "$(ZSTORE_APK)" "$$out/"
+
+.PHONY: verify-swap
+verify-swap: check-version
+	$(GRADLE) --no-watch-fs :app:testDebugUnitTest :app:compileDebugAndroidTestKotlin :app:testZstoreUnitTest :app:testStagingUnitTest :app:testReleaseUnitTest :app:lintDebug :app:lintZstore
 
 .PHONY: verify-effort
 verify-effort: check-version test-replay

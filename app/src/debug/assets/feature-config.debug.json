@@ -28,6 +28,7 @@
     "generate": {
       "adHocGenerator": true,
       "workoutEditing": true,
+      "swapHistory": true,
       "manualBuilder": true,
       "exerciseTemplates": true,
       "savedTemplates": true,
