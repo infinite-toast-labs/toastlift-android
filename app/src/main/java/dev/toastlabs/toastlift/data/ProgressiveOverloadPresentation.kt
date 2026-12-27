@@ -740,7 +740,21 @@ internal fun buildActiveExerciseTargetRationale(
     val isPreFatigued = priorSynergistSets >= 6 &&
         (latestSameLane.exerciseSortOrder == null || exerciseIndex >= latestSameLane.exerciseSortOrder + 2)
 
+    val evidence = prescriptionEvidence(
+        exerciseHistory.filter { it.completedAtUtc == latestSameLane.occurredAtUtc && it.intensityCategory == lane },
+        targetRir,
+    )
     val (collapsed, ruleLine, tone) = when {
+        evidence.corrected && weightDelta != null && weightDelta < 0 -> Triple(
+            "$laneLabel · $targetSnippet",
+            "The heavier attempt was followed by lighter sets. Those sets guide this target of $targetRir RIR.",
+            TargetRationaleTone.HOLD,
+        )
+        evidence.hardAttempt && weightDelta != null && weightDelta <= 0 -> Triple(
+            "$laneLabel · $targetSnippet",
+            "You logged fewer than $targetRir reps in reserve. Aim for $targetRir RIR before adding weight.",
+            TargetRationaleTone.HOLD,
+        )
         weightDelta != null && weightDelta >= 0.5 -> {
             val pct = (weightDelta / (lastWeight ?: 1.0)) * 100.0
             Triple(
@@ -1031,7 +1045,7 @@ private fun buildSessionPoints(
             val adjE1Rm = if (first.isAssisted) null else working.mapNotNull e1rm@{ set ->
                 val r = set.actualReps?.takeIf { it > 0 } ?: return@e1rm null
                 val w = set.weight?.takeIf { it > 0.0 } ?: return@e1rm null
-                estimatedOneRepMax(w, r, rir = sessionRir)
+                estimatedOneRepMax(w, r, rir = set.setRir ?: sessionRir.takeIf { set.effortAppliesToSet })
             }.maxOrNull()
             val topWeight = if (first.isAssisted) null else working.mapNotNull { it.weight?.takeIf { w -> w > 0.0 } }.maxOrNull()
             val totalVolume = if (first.isAssisted) 0.0 else working.sumOf { (it.actualReps ?: 0) * (it.weight ?: 0.0) }

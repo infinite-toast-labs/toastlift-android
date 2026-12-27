@@ -12,6 +12,7 @@
     "customExercises": true,
     "workoutPrograms": false,
     "workoutTemplates": false,
+    "setEffort": true,
     "manualWorkoutBuilder": true
   },
   "screens": {

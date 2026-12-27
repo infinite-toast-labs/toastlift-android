@@ -743,6 +743,8 @@ data class ExerciseHistorySet(
     val isRepPr: Boolean,
     val isWeightPr: Boolean,
     val isVolumePr: Boolean,
+    val performedSetId: Long? = null,
+    val setRir: Int? = null,
 )
 
 enum class ExerciseIntensityCategory(
@@ -935,6 +937,7 @@ data class SessionSet(
     val recommendationConfidence: Double? = null,
     val completed: Boolean = false,
     val completedAtUtc: String? = null,
+    val setRir: Int? = null,
 ) {
     fun displayedReps(): String = reps
 

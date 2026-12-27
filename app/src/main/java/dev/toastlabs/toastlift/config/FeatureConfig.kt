@@ -36,6 +36,7 @@ data class AppFeatureConfig(
         val workoutPrograms: Boolean = true,
         val workoutTemplates: Boolean = true,
         val manualWorkoutBuilder: Boolean = true,
+        val setEffort: Boolean = true,
     )
 
     data class Home(
@@ -139,6 +140,7 @@ object FeatureConfigLoader {
                 customExercises = global.boolean("customExercises", fallback.global.customExercises),
                 workoutPrograms = global.boolean("workoutPrograms", fallback.global.workoutPrograms),
                 workoutTemplates = global.boolean("workoutTemplates", fallback.global.workoutTemplates),
+                setEffort = global.boolean("setEffort", fallback.global.setEffort),
                 manualWorkoutBuilder = global.boolean("manualWorkoutBuilder", fallback.global.manualWorkoutBuilder),
             ),
             home = AppFeatureConfig.Home(
@@ -204,6 +206,7 @@ object FeatureConfigLoader {
                 workoutPrograms = false,
                 workoutTemplates = false,
                 manualWorkoutBuilder = false,
+                setEffort = false,
             ),
             home = AppFeatureConfig.Home(
                 recoveryStory = false,

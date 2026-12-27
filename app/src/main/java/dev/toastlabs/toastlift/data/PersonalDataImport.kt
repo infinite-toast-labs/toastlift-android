@@ -130,7 +130,7 @@ class PersonalDataImporter(
                 insert(
                     db,
                     "performed_sets",
-                    listOf("performed_set_id", "performed_exercise_id", "set_number", "target_reps", "recommended_reps", "recommended_weight_value", "actual_reps", "weight_value", "is_completed", "recommendation_source", "recommendation_confidence", "completed_at_utc", "work_unit_values_json"),
+                    listOf("performed_set_id", "performed_exercise_id", "set_number", "target_reps", "recommended_reps", "recommended_weight_value", "actual_reps", "weight_value", "is_completed", "recommendation_source", "recommendation_confidence", "completed_at_utc", "work_unit_values_json", "set_rir"),
                     setWithExerciseId,
                 )
             }
@@ -150,7 +150,7 @@ class PersonalDataImporter(
                 insert(
                     db,
                     "${prefix}_sets",
-                    listOf("${prefix}_set_id", exId, "set_stable_id", "set_number", "target_reps", "recommended_reps", "recommended_weight_value", "actual_reps", "weight_value", "is_completed", "recommendation_source", "recommendation_confidence", "completed_at_utc", "work_unit_values_json"),
+                    listOf("${prefix}_set_id", exId, "set_stable_id", "set_number", "target_reps", "recommended_reps", "recommended_weight_value", "actual_reps", "weight_value", "is_completed", "recommendation_source", "recommendation_confidence", "completed_at_utc", "work_unit_values_json", "set_rir"),
                     setWithExerciseId,
                 )
             }

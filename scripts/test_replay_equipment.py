@@ -3,6 +3,8 @@ import sqlite3
 import unittest
 from pathlib import Path
 
+from replay_input import candidate_sql
+
 DATA = Path("app/src/main/java/dev/toastlabs/toastlift/data")
 
 
@@ -20,9 +22,10 @@ class EquipmentSelectionTest(unittest.TestCase):
         for name, method in (("GeneratorRepository", "queryCandidateExercises"), ("ProgramEngine", "queryCandidatesForFocus")):
             with self.subTest(name=name):
                 body = (DATA / f"{name}.kt").read_text().split("private fun " + method + "(", 1)[1]
-                self.assertIn("(availableEquipment.toList() + availableEquipment + availableEquipment).toTypedArray()", body)
+                prefix = "templateIds.orEmpty().map { it.toString() } + " if name == "GeneratorRepository" else ""
+                self.assertIn("(" + prefix + "availableEquipment.toList() + availableEquipment + availableEquipment).toTypedArray()", body)
                 sql = body.split("return db.rawQuery(", 1)[1].split('"""')[1]
-                sql = sql.replace("$bodyRegionFilter", f"e.exercise_id={eid}").replace("$focusFilter", "")
+                sql = candidate_sql(sql).replace("$bodyRegionFilter", f"e.exercise_id={eid}").replace("$focusFilter", "")
                 available = ["Dumbbell", "Bench (Flat)", "Cable"]
                 for missing in [None] + available:
                     items = [item for item in available if item != missing]

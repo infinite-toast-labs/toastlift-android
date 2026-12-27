@@ -95,8 +95,8 @@ private class Checkpoint(input: JSONObject) {
             Instant.parse(s.getString("start")), s.getLong("workout"), s.getInt("order"),
             parseExerciseIntensityCategory(s.text("lane")), s.getInt("number"), s.getString("target"),
             s.getInt("reps"), s.number("load"), s.number("rir")?.toInt(), s.number("rpe"),
-            s.text("end")?.let(Instant::parse), s.getBoolean("last"),
-        )
+            s.text("end")?.let(Instant::parse), s.getBoolean("last") || !s.isNull("set_rir"),
+        ).copy(setRir = s.number("set_rir")?.toInt())
     }.sortedByDescending { it.completedAtUtc }
 
     init {

@@ -66,10 +66,10 @@ def filter_working_sets(sets: list[dict[str, Any]], is_assisted: bool) -> list[d
     if not weights:
         return sets
     peak = max(weights)
+    peak_index = next(i for i, s in enumerate(sets) if s["weight_value"] == peak)
     working = [
-        s
-        for s in sets
-        if s["weight_value"] is None or float(s["weight_value"]) >= peak * 0.80
+        s for i, s in enumerate(sets)
+        if i >= peak_index or s["weight_value"] is None or float(s["weight_value"]) >= peak * 0.80
     ]
     return working if working else sets
 
@@ -605,6 +605,7 @@ class TrainingQueryService:
                                 "target_reps": s["target_reps"],
                                 "recommended_reps": s["recommended_reps"],
                                 "recommended_weight_value": s["recommended_weight_value"],
+                                "set_rir": s["set_rir"],
                                 "actual_reps": s["actual_reps"],
                                 "weight_value": s["weight_value"],
                                 "is_completed": bool(s["is_completed"]),
@@ -858,7 +859,7 @@ class TrainingQueryService:
                     set_rows = conn.execute(
                         """
                         SELECT set_number, actual_reps, weight_value, is_completed,
-                               recommended_reps, recommended_weight_value, work_unit_values_json
+                               recommended_reps, recommended_weight_value, work_unit_values_json, set_rir
                         FROM snapshot_workout_sets
                         WHERE snapshot_version = ? AND performed_workout_id = ? AND performed_exercise_id = ?
                           AND is_completed = 1
@@ -872,6 +873,7 @@ class TrainingQueryService:
                     parsed_sets = [
                         {
                             "set_number": int(sr["set_number"]),
+                            "set_rir": sr["set_rir"],
                             "actual_reps": sr["actual_reps"],
                             "weight_value": sr["weight_value"],
                             "recommended_reps": sr["recommended_reps"],

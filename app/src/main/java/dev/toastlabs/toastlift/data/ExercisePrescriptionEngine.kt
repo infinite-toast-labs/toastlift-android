@@ -147,7 +147,8 @@ class ExercisePrescriptionEngine {
         val lowerMiddle = max(repRange.first, (repRange.first + midpoint) / 2)
         val latestSessionSets = sameLaneHistory
             .takeWhile { it.completedAtUtc == sameLaneHistory.firstOrNull()?.completedAtUtc }
-        val latestWorkingReps = filterWorkingHistoricalSets(latestSessionSets)
+        val intent = latestSessionSets.firstOrNull()?.intensityCategory?.toPrescriptionIntent() ?: IntensityPrescriptionIntent.STANDARD
+        val latestWorkingReps = prescriptionEvidence(latestSessionSets, laneTargetRir(intent, goal)).sets
             .mapNotNull(HistoricalExerciseSet::actualReps)
         val latestAverageReps = latestWorkingReps.takeIf { it.isNotEmpty() }?.average()
         val latestTargetMiss = latestAverageReps?.let { it < repRange.first.toDouble() } ?: false
@@ -157,7 +158,7 @@ class ExercisePrescriptionEngine {
             overloadStrategy == "REDUCE_REPS" || overloadStrategy == "REDUCE_ASSISTANCE" ||
                 overloadStrategy == "ADD_ASSISTANCE" -> repRange.first
             overloadStrategy == "INCREASE_LOAD" -> repRange.first
-            overloadStrategy == "REGRESS_LOAD" -> repRange.first
+            overloadStrategy == "REGRESS_LOAD" || overloadStrategy == "REPEAT_AT_FLOOR" -> repRange.first
             overloadStrategy == "ADD_REPS" -> {
                 val baseReps = latestAverageReps?.roundToInt()
                     ?: if (goal == "Strength") lowerMiddle else midpoint
@@ -179,7 +180,8 @@ class ExercisePrescriptionEngine {
     ): ExercisePrescription? {
         if (directHistory.isEmpty()) return null
         val latestSessionRaw = directHistory.takeWhile { it.completedAtUtc == directHistory.first().completedAtUtc }
-        val latestSession = filterWorkingHistoricalSets(latestSessionRaw)
+        val evidence = prescriptionEvidence(latestSessionRaw, laneTargetRir(request.intensityCategory.toPrescriptionIntent(), request.profile?.goal))
+        val latestSession = evidence.sets
         val latestWeight = latestSession.mapNotNull(HistoricalExerciseSet::weight).maxOrNull()
             ?: directHistory.mapNotNull(HistoricalExerciseSet::weight).maxOrNull()
             ?: request.workoutExercise.suggestedWeight
@@ -201,10 +203,12 @@ class ExercisePrescriptionEngine {
         }
         val units = request.profile?.units ?: "imperial"
         val increment = equipmentIncrement(request.workoutExercise.equipment, units)
-        val strategy = if (usingCrossLaneHistory && request.workoutExercise.suggestedWeight == null) {
-            "HOLD_STEADY"
-        } else {
-            request.workoutExercise.overloadStrategy
+        val strategy = when {
+            usingCrossLaneHistory && request.workoutExercise.suggestedWeight == null -> "HOLD_STEADY"
+            evidence.insufficientReserve -> "REGRESS_LOAD"
+            evidence.corrected && repRange != null && latestAvgReps != null && latestAvgReps < repRange.first -> "REGRESS_LOAD"
+            evidence.corrected || evidence.hardAttempt -> "REPEAT_AT_FLOOR"
+            else -> request.workoutExercise.overloadStrategy
         }
         val adjustedWeight = when (strategy) {
             "INCREASE_LOAD" -> anchoredWeight * 1.025

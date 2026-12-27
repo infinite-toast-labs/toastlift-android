@@ -10,8 +10,8 @@ import sys
 
 def read_backup(path):
     data = json.loads(Path(path).read_bytes())
-    if data.get("app") != "ToastLift" or data.get("schema_version") != 8:
-        raise ValueError("Expected a ToastLift schema 8 JSON backup. Review adapter before using a new format.")
+    if data.get("app") != "ToastLift" or data.get("schema_version") not in (8, 9, 10):
+        raise ValueError("Expected a ToastLift schema 8 through 10 JSON backup. Review adapter before using a new format.")
     return data
 
 
@@ -35,6 +35,12 @@ def catalog(data):
     return db
 
 
+def candidate_sql(query):
+    # The replay requests a generated pool without template IDs.
+    template_filter = '${if (templateIds == null) "$bodyRegionFilter $focusFilter" else "e.exercise_id IN (${templateIds.joinToString(",") { "?" }})"}'
+    return query.replace(template_filter, "$bodyRegionFilter $focusFilter")
+
+
 def prepare(path, out):
     backup = read_backup(path)
     data = backup["personal_data"]
@@ -51,11 +57,12 @@ def prepare(path, out):
         raise ValueError("No active equipment available")
     source = Path("app/src/main/java/dev/toastlabs/toastlift/data/GeneratorRepository.kt").read_text()
     query = source.split("private fun queryCandidateExercises(", 1)[1].split("return db.rawQuery(", 1)[1].split('"""')[1]
+    query = candidate_sql(query)
     # The application binds a Kotlin Set union. Android pads missing SQLite parameters with NULL.
     # Fail on an unfamiliar adapter instead of silently simulating stale binding behavior.
     if "(availableEquipment + availableEquipment + availableEquipment).toTypedArray()" in source:
         args = equipment + [None] * (2 * len(equipment))
-    elif "(availableEquipment.toList() + availableEquipment + availableEquipment).toTypedArray()" in source:
+    elif "availableEquipment.toList() + availableEquipment + availableEquipment).toTypedArray()" in source:
         args = equipment * 3
     else:
         raise ValueError("Review candidate SQL bindings in GeneratorRepository before replay")
@@ -98,7 +105,7 @@ def prepare(path, out):
                 history.append(dict(id=eid, start=w["started_at_utc"], workout=w["performed_workout_id"],
                                     order=ex["sort_order"], lane=ex["intensity_category"], number=s["set_number"],
                                     target=s["target_reps"] or "", reps=s["actual_reps"], load=s["weight_value"],
-                                    rir=ex["last_set_reps_in_reserve"], rpe=ex["last_set_rpe"], end=s["completed_at_utc"],
+                                    rir=ex["last_set_reps_in_reserve"], set_rir=s.get("set_rir"), rpe=ex["last_set_rpe"], end=s["completed_at_utc"],
                                     last=s["set_number"] == max(x["set_number"] for x in sets)))
     if not history or not responses:
         raise ValueError("Need completed resistance sets with ratings at recommended loads")

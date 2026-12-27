@@ -243,6 +243,7 @@ CREATE TABLE IF NOT EXISTS snapshot_workout_sets (
     recommendation_confidence REAL,
     completed_at_utc TEXT,
     work_unit_values_json TEXT,
+    set_rir INTEGER CHECK(set_rir BETWEEN 0 AND 5),
     PRIMARY KEY (snapshot_version, performed_workout_id, performed_exercise_id, set_number)
 );
 
@@ -357,6 +358,9 @@ class SyncStore:
             conn = self.connect()
             try:
                 conn.executescript(SCHEMA_SQL)
+                columns = {row[1] for row in conn.execute("PRAGMA table_info(snapshot_workout_sets)")}
+                if "set_rir" not in columns:
+                    conn.execute("ALTER TABLE snapshot_workout_sets ADD COLUMN set_rir INTEGER CHECK(set_rir BETWEEN 0 AND 5)")
                 conn.execute(
                     "INSERT OR IGNORE INTO store_meta(key, value) VALUES ('schema_version', ?)",
                     (str(STORE_SCHEMA_VERSION),),
@@ -785,8 +789,8 @@ class SyncStore:
                             target_reps, recommended_reps, recommended_weight_value,
                             actual_reps, weight_value, is_completed,
                             recommendation_source, recommendation_confidence,
-                            completed_at_utc, work_unit_values_json
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            completed_at_utc, work_unit_values_json, set_rir
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             snapshot_version,
@@ -805,6 +809,7 @@ class SyncStore:
                             s.get("recommendation_confidence"),
                             s.get("completed_at_utc"),
                             wuv,
+                            s.get("set_rir"),
                         ),
                     )
 

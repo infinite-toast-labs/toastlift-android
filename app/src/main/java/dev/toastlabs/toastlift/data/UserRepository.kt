@@ -895,7 +895,7 @@ class UserRepository(private val database: ToastLiftDatabase) {
                 recommendation_source,
                 recommendation_confidence,
                 completed_at_utc,
-                work_unit_values_json
+                work_unit_values_json, set_rir
             FROM performed_sets
             WHERE performed_exercise_id = ?
             ORDER BY set_number, performed_set_id
@@ -917,7 +917,8 @@ class UserRepository(private val database: ToastLiftDatabase) {
                             .putNullable("recommendation_source", cursor.getStringOrNull(8))
                             .putNullable("recommendation_confidence", cursor.optionalDouble(9))
                             .putNullable("completed_at_utc", cursor.getStringOrNull(10))
-                            .putNullable("work_unit_values_json", cursor.getStringOrNull(11)),
+                            .putNullable("work_unit_values_json", cursor.getStringOrNull(11))
+                            .putNullable("set_rir", cursor.optionalInt(12)),
                     )
                 }
             }
@@ -1083,7 +1084,7 @@ class UserRepository(private val database: ToastLiftDatabase) {
                 recommendation_source,
                 recommendation_confidence,
                 completed_at_utc,
-                work_unit_values_json
+                work_unit_values_json, set_rir
             FROM $setTable
             WHERE $exerciseIdColumn = ?
             ORDER BY set_number, $setIdColumn
@@ -1106,7 +1107,8 @@ class UserRepository(private val database: ToastLiftDatabase) {
                             .putNullable("recommendation_source", cursor.getStringOrNull(9))
                             .putNullable("recommendation_confidence", cursor.optionalDouble(10))
                             .putNullable("completed_at_utc", cursor.getStringOrNull(11))
-                            .putNullable("work_unit_values_json", cursor.getStringOrNull(12)),
+                            .putNullable("work_unit_values_json", cursor.getStringOrNull(12))
+                            .putNullable("set_rir", cursor.optionalInt(13)),
                     )
                 }
             }
