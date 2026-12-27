@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Detect macOS/Linux host IANA timezone so "this week" and workout dates match local time.
+detect_tz() {
+  if [[ -n "${TOASTLIFT_DEFAULT_TZ:-}" ]]; then
+    printf %sn "$TOASTLIFT_DEFAULT_TZ"
+    return
+  fi
+  if [[ -L /etc/localtime ]]; then
+    local target
+    target="$(readlink /etc/localtime 2>/dev/null || true)"
+    if [[ "$target" == *zoneinfo/* ]]; then
+      printf %sn "${target#*zoneinfo/}"
+      return
+    fi
+  fi
+  printf UTCn
+}
+
+HOST_TZ="$(detect_tz)"
+DOCKER_BIN="${DOCKER_BIN:-$(command -v docker || echo /usr/local/bin/docker)}"
+if [[ ! -x "$DOCKER_BIN" && -x /opt/homebrew/bin/docker ]]; then
+  DOCKER_BIN=/opt/homebrew/bin/docker
+fi
+
+exec "$DOCKER_BIN" exec -i -u gem llm-sandbox-android \
+  env PYTHONPATH=/home/gem/workspace/itl/toastlift-android/sync-host \
+      TOASTLIFT_DEFAULT_TZ="$HOST_TZ" \
+  python3 -m toastlift_sync mcp

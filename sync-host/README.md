@@ -67,3 +67,13 @@ Tokens are stored salted and SHA-256 hashed in SQLite (`api_tokens`) and are nev
 - `GET /v1/exercises`, `/v1/exercises/{exercise_id}/trends` (`analytics_read`) — chronological e1RM / assistance / reps / work-unit series
 - `GET /v1/templates`, `/v1/events` (`analytics_read`)
 - `GET /v1/backups`, `GET /v1/backups/{version}/download`, `POST /v1/backups/verify`, `POST /v1/backups/prune`, `POST /v1/backups/rebuild`, `DELETE /v1/backups/{version}` (`backup_admin`)
+
+## Ephemeral Live Workout & Agent Analytics Endpoints
+
+- `GET /v1/sync-ping` (`upload` | `analytics_read` | `backup_admin`) — authenticated end-to-end connectivity probe for the phone Hero card indicator
+- `PUT /v1/live-workout` (`upload`) — full-state replacement of the device's ephemeral live workout (`X-ToastLift-Device-Id`, `X-ToastLift-Client-Sequence`, optional `Content-Encoding: gzip`)
+- `DELETE /v1/live-workout` (`upload`) — tombstone/clear the device's ephemeral live workout (`?reason=abandoned|finished`, `X-ToastLift-Session-Id`, `X-ToastLift-Client-Sequence`)
+- `GET /v1/live-workout` (`analytics_read`) — current non-expired live workout (add `?include_context=1` for historical comparisons)
+- `GET /v1/agent/{workout-context,live-workout,exercise-progress,training-summary,muscle-volume,compare-workouts,query,sync-status}` (`analytics_read`) — token-efficient endpoints backing the read-only MCP server (`python3 -m toastlift_sync mcp`)
+
+See `docs/ideas/agent-analytics-access.md` and `agent-integration/scripts/install-agent-integration.sh` for MCP and skill setup across Codex and agy (Gemini).

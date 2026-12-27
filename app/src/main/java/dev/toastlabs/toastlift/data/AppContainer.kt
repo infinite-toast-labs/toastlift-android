@@ -77,6 +77,25 @@ class AppContainer(
             retryScheduler = JobSchedulerHostSyncRetryScheduler(context.applicationContext),
         )
     }
+    internal val liveWorkoutSyncClient: LiveWorkoutSyncClient by lazy {
+        LiveWorkoutSyncClient(
+            credentials = hostSyncCredentials,
+            resolveLocationName = { locationModeId ->
+                runCatching {
+                    userRepository.loadLocationModes()
+                        .firstOrNull { it.id == locationModeId }
+                        ?.displayName
+                }.getOrNull()
+            },
+            resolveLoadUnit = {
+                runCatching { userRepository.loadProfile()?.units }.getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "imperial"
+            },
+        ).also { client ->
+            client.startNetworkMonitoring(context.applicationContext)
+        }
+    }
     internal val exerciseDiscoveryService = ExerciseDiscoveryService()
     internal val exerciseAiSearchService = if (BuildConfig.BUILD_TYPE == "zstore") {
         ExerciseAiSearchService(object : ExerciseAiSearchRemoteGenerator {

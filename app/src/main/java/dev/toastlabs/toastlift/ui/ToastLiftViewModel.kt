@@ -80,6 +80,7 @@ import dev.toastlabs.toastlift.data.HistoricalExerciseSet
 import dev.toastlabs.toastlift.data.HistoryShareFormat
 import dev.toastlabs.toastlift.data.HistoryReuseMode
 import dev.toastlabs.toastlift.data.HistorySummary
+import dev.toastlabs.toastlift.data.LiveSyncUiState
 import dev.toastlabs.toastlift.data.HistoryDetail
 import dev.toastlabs.toastlift.data.HistoryExerciseDetail
 import dev.toastlabs.toastlift.data.HistoryWorkoutMetric
@@ -436,6 +437,7 @@ internal data class AppUiState(
     val bountyEligibleMissCount: Int = 0,
     val bountyCards: List<EarnedBountyCard> = emptyList(),
     val activeSession: ActiveSession? = null,
+    val liveSyncUiState: LiveSyncUiState = LiveSyncUiState(),
     val activeSessionExerciseDetailsById: Map<Long, ExerciseDetail> = emptyMap(),
     val activeSessionExerciseIndex: Int? = null,
     val activeExercisePerformanceStatsById: Map<Long, ExercisePerformanceStats> = emptyMap(),
@@ -2295,6 +2297,11 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
     private val exercisePrescriptionEngine = dev.toastlabs.toastlift.data.ExercisePrescriptionEngine()
 
     init {
+        viewModelScope.launch {
+            container.liveWorkoutSyncClient.uiState.collect { liveState ->
+                uiState = uiState.copy(liveSyncUiState = liveState)
+            }
+        }
         refreshAll()
         viewModelScope.launch(Dispatchers.IO) {
             val restoredCustomExercises = container.customExerciseRepository.restoreSnapshotIfNeeded()
@@ -2345,6 +2352,11 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
     fun onAppOpened() {
         refreshDailyCoachMessage()
         container.hostSnapshotSyncClient.enqueuePendingDrainIfNeeded()
+        container.liveWorkoutSyncClient.onAppForegrounded(uiState.activeSession)
+    }
+
+    fun forceLiveSyncNow() {
+        container.liveWorkoutSyncClient.forceSyncNow(uiState.activeSession)
     }
 
     fun refreshAll() {
@@ -2468,6 +2480,9 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
                 persisted.copy(session = sanitizeActiveSessionCompletionState(persisted.session))
             }
             val effectiveActiveSession = uiState.activeSession ?: restoredActiveSession?.session
+            if (restoredActiveSession != null) {
+                container.liveWorkoutSyncClient.onAppForegrounded(restoredActiveSession.session)
+            }
             val effectiveActiveSessionExerciseIndex = uiState.activeSessionExerciseIndex ?: restoredActiveSession?.selectedExerciseIndex
             val bountyFeatureEnabled = profile?.devInSessionBountiesEnabled == true
             if (!bountyFeatureEnabled) {
@@ -2921,6 +2936,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch(Dispatchers.IO) {
             exerciseTemplates.flushEdits()
             container.hostSnapshotSyncClient.cancelPendingOnLocalDelete()
+            container.liveWorkoutSyncClient.onLocalDataDeleted()
             container.geminiSearchCredentials.clear()
             container.userRepository.deleteAllPersonalData()
             container.customExerciseRepository.deleteAllCustomExercisesAndSnapshot()
@@ -5679,7 +5695,10 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
             )
             if (workoutId != null) {
                 container.workoutRepository.linkEarnedBountyCardsToWorkout(session.startedAtUtc, workoutId)
+                container.liveWorkoutSyncClient.onWorkoutFinished(session)
                 container.hostSnapshotSyncClient.enqueueUpload("workout_finished")
+            } else {
+                container.liveWorkoutSyncClient.onWorkoutFinished(session)
             }
             container.workoutRepository.clearActiveSession()
             syncActiveWorkoutNotification(null)
@@ -7222,6 +7241,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
         cancelRestTimer()
         viewModelScope.launch(Dispatchers.IO) {
             container.workoutRepository.saveAbandonedWorkout(session)
+            container.liveWorkoutSyncClient.onWorkoutAbandoned(session)
             container.workoutRepository.clearActiveSession()
             syncActiveWorkoutNotification(null)
             refreshAll()
@@ -7874,6 +7894,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
             container.workoutNotificationNotifier.cancelActiveWorkout()
         } else {
             container.workoutNotificationNotifier.showActiveWorkout(session.title)
+            container.liveWorkoutSyncClient.onSessionUpdated(session)
         }
     }
 

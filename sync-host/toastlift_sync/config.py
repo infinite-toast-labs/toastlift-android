@@ -47,6 +47,8 @@ class SyncHostConfig:
     port: int = DEFAULT_PORT
     allowed_tailscale_users: tuple[str, ...] = ()
     verify_interval_seconds: int = 3600
+    live_ttl_seconds: int = 64800  # 18 hours
+    live_stale_seconds: int = 900  # 15 minutes
 
     @property
     def db_path(self) -> Path:
@@ -140,5 +142,11 @@ class SyncHostConfig:
             allowed_tailscale_users=allowed_users,
             verify_interval_seconds=int(
                 os.environ.get("TOASTLIFT_SYNC_VERIFY_INTERVAL_SECONDS", "3600")
+            ),
+            live_ttl_seconds=max(
+                60, int(os.environ.get("TOASTLIFT_SYNC_LIVE_TTL_SECONDS", "64800"))
+            ),
+            live_stale_seconds=max(
+                30, int(os.environ.get("TOASTLIFT_SYNC_LIVE_STALE_SECONDS", "900"))
             ),
         )

@@ -12,6 +12,12 @@ internal object HostSyncAvailability {
         buildType == "zstore" || buildType == "debug"
 }
 
+internal data class PendingLiveDelete(
+    val sessionId: String,
+    val clientSequence: Long,
+    val reason: String,
+)
+
 internal data class HostSyncStatusSnapshot(
     val configured: Boolean,
     val serverUrl: String?,
@@ -82,6 +88,46 @@ internal class HostSyncCredentialsStore internal constructor(
         check(prefs.edit().putLong(KEY_SOURCE_REVISION, next).commit())
         writeMirrorLocked()
         next
+    }
+
+    fun currentLiveClientSequence(): Long = synchronized(lock) {
+        ensureRestoredFromMirrorLocked()
+        prefs.getLong(KEY_LIVE_CLIENT_SEQ, 0L)
+    }
+
+    /** Atomically allocates and persists the next monotonic live-workout sequence for resurrection protection. */
+    fun nextLiveClientSequence(): Long = synchronized(lock) {
+        ensureRestoredFromMirrorLocked()
+        val next = prefs.getLong(KEY_LIVE_CLIENT_SEQ, 0L) + 1L
+        check(prefs.edit().putLong(KEY_LIVE_CLIENT_SEQ, next).commit())
+        writeMirrorLocked()
+        next
+    }
+
+    fun markPendingLiveDelete(sessionId: String, clientSequence: Long, reason: String) = synchronized(lock) {
+        check(
+            prefs.edit()
+                .putString(KEY_PENDING_LIVE_DELETE_SESSION_ID, sessionId)
+                .putLong(KEY_PENDING_LIVE_DELETE_SEQ, clientSequence)
+                .putString(KEY_PENDING_LIVE_DELETE_REASON, reason)
+                .commit(),
+        )
+    }
+
+    fun pendingLiveDelete(): PendingLiveDelete? = synchronized(lock) {
+        val sid = prefs.getString(KEY_PENDING_LIVE_DELETE_SESSION_ID, null)?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return null
+        val seq = prefs.getLong(KEY_PENDING_LIVE_DELETE_SEQ, 0L)
+        val reason = prefs.getString(KEY_PENDING_LIVE_DELETE_REASON, "abandoned")?.trim()?.ifEmpty { "abandoned" } ?: "abandoned"
+        PendingLiveDelete(sessionId = sid, clientSequence = seq, reason = reason)
+    }
+
+    fun clearPendingLiveDelete() = synchronized(lock) {
+        prefs.edit()
+            .remove(KEY_PENDING_LIVE_DELETE_SESSION_ID)
+            .remove(KEY_PENDING_LIVE_DELETE_SEQ)
+            .remove(KEY_PENDING_LIVE_DELETE_REASON)
+            .commit()
     }
 
     fun saveConfig(serverUrl: String, uploadToken: String, customDeviceId: String? = null) {
@@ -210,11 +256,13 @@ internal class HostSyncCredentialsStore internal constructor(
             val token = doc.optString("upload_token").trim().takeIf { it.isNotEmpty() }
             val devId = doc.optString("device_id").trim().takeIf { it.isNotEmpty() }
             val rev = doc.optLong("source_revision", 0L)
+            val liveSeq = doc.optLong("live_client_sequence", 0L)
             val editor = prefs.edit()
             if (url != null) editor.putString(KEY_SERVER_URL, url)
             if (token != null) editor.putString(KEY_UPLOAD_TOKEN, token)
             if (devId != null) editor.putString(KEY_DEVICE_ID, devId)
             if (rev > prefs.getLong(KEY_SOURCE_REVISION, 0L)) editor.putLong(KEY_SOURCE_REVISION, rev)
+            if (liveSeq > prefs.getLong(KEY_LIVE_CLIENT_SEQ, 0L)) editor.putLong(KEY_LIVE_CLIENT_SEQ, liveSeq)
             editor.commit()
         }
     }
@@ -230,6 +278,7 @@ internal class HostSyncCredentialsStore internal constructor(
                 .put("upload_token", token)
                 .put("device_id", prefs.getString(KEY_DEVICE_ID, "").orEmpty())
                 .put("source_revision", prefs.getLong(KEY_SOURCE_REVISION, 0L))
+                .put("live_client_sequence", prefs.getLong(KEY_LIVE_CLIENT_SEQ, 0L))
                 .toString()
             file.parentFile?.mkdirs()
             val temp = File(file.parentFile, "$MIRROR_FILE_NAME.tmp")
@@ -266,6 +315,10 @@ internal class HostSyncCredentialsStore internal constructor(
         private const val KEY_LAST_SYNCED_SHA256 = "last_synced_sha256"
         private const val KEY_LAST_ATTEMPT_AT_UTC = "last_attempt_at_utc"
         private const val KEY_LAST_ERROR = "last_error"
+        private const val KEY_LIVE_CLIENT_SEQ = "live_client_sequence"
+        private const val KEY_PENDING_LIVE_DELETE_SESSION_ID = "pending_live_delete_session_id"
+        private const val KEY_PENDING_LIVE_DELETE_SEQ = "pending_live_delete_sequence"
+        private const val KEY_PENDING_LIVE_DELETE_REASON = "pending_live_delete_reason"
 
         internal fun normalizeServerUrl(raw: String): String {
             val trimmed = raw.trim().trimEnd('/')

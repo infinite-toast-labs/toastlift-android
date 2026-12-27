@@ -11,6 +11,8 @@ import threading
 from typing import Any, Optional
 from urllib.parse import parse_qs, urlparse
 
+from datetime import datetime, timezone
+from .agent_analytics import AgentAnalyticsService
 from .analytics import TrainingQueryService
 from .auth import AuthPrincipal, TokenManager
 from .config import SyncHostConfig
@@ -59,6 +61,7 @@ class ToastLiftSyncServer(ThreadingHTTPServer):
     ) -> None:
         self.store = store
         self.queries = TrainingQueryService(store)
+        self.agent_analytics = AgentAnalyticsService(store, self.queries)
         self.tokens = TokenManager(store)
         self._stop_event = threading.Event()
         self._verifier_thread: Optional[threading.Thread] = None
@@ -194,6 +197,151 @@ class SyncRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/v1/health":
             self._send_json(HTTPStatus.OK, {"status": "ok", "service": "toastlift-sync-host"})
+            return
+
+        if path == "/v1/sync-ping":
+            if self._require_auth("upload", "analytics_read", "backup_admin") is None:
+                return
+            live = self.server.store.get_live_workout()
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "service": "toastlift-sync-host",
+                    "server_time_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                    "live_workout_active": live is not None,
+                },
+            )
+            return
+
+        if path == "/v1/live-workout":
+            if self._require_auth("analytics_read") is None:
+                return
+            if _query_bool(params, "include_context"):
+                res = self.server.agent_analytics.get_live_workout(
+                    detail=_query_str(params, "detail") or "standard",
+                    tz_name=_query_str(params, "tz") or "UTC",
+                    device_id=_query_str(params, "device_id"),
+                )
+            else:
+                live = self.server.store.get_live_workout(device_id=_query_str(params, "device_id"))
+                res = {"active": True, **live} if live is not None else {"active": False}
+            self._send_json(HTTPStatus.OK, res)
+            return
+
+        if path == "/v1/agent/workout-context":
+            if self._require_auth("analytics_read") is None:
+                return
+            res = self.server.agent_analytics.get_workout_context(
+                workout=_query_str(params, "workout") or "latest",
+                detail=_query_str(params, "detail") or "standard",
+                tz_name=_query_str(params, "tz") or "UTC",
+                version=_query_int(params, "version"),
+            )
+            self._send_json(HTTPStatus.OK, res)
+            return
+
+        if path == "/v1/agent/live-workout":
+            if self._require_auth("analytics_read") is None:
+                return
+            res = self.server.agent_analytics.get_live_workout(
+                detail=_query_str(params, "detail") or "standard",
+                tz_name=_query_str(params, "tz") or "UTC",
+                device_id=_query_str(params, "device_id"),
+            )
+            self._send_json(HTTPStatus.OK, res)
+            return
+
+        if path == "/v1/agent/exercise-progress":
+            if self._require_auth("analytics_read") is None:
+                return
+            res = self.server.agent_analytics.get_exercise_progress(
+                exercise_id=_query_int(params, "exercise_id"),
+                exercise_name=_query_str(params, "exercise_name"),
+                weeks=_query_int(params, "weeks"),
+                limit=_query_int(params, "limit") or 12,
+                detail=_query_str(params, "detail") or "standard",
+                tz_name=_query_str(params, "tz") or "UTC",
+                version=_query_int(params, "version"),
+            )
+            self._send_json(HTTPStatus.OK, res)
+            return
+
+        if path == "/v1/agent/training-summary":
+            if self._require_auth("analytics_read") is None:
+                return
+            res = self.server.agent_analytics.get_training_summary(
+                weeks=_query_int(params, "weeks") if "weeks" in params else 4,
+                from_date=_query_str(params, "from"),
+                to_date=_query_str(params, "to"),
+                focus_key=_query_str(params, "focus_key"),
+                location_mode_id=_query_int(params, "location_mode_id"),
+                detail=_query_str(params, "detail") or "standard",
+                tz_name=_query_str(params, "tz") or "UTC",
+                version=_query_int(params, "version"),
+            )
+            self._send_json(HTTPStatus.OK, res)
+            return
+
+        if path == "/v1/agent/muscle-volume":
+            if self._require_auth("analytics_read") is None:
+                return
+            inc_live = True if "include_live" not in params else _query_bool(params, "include_live")
+            res = self.server.agent_analytics.get_muscle_volume(
+                weeks=_query_int(params, "weeks") if "weeks" in params else 1,
+                from_date=_query_str(params, "from"),
+                to_date=_query_str(params, "to"),
+                include_live=inc_live,
+                detail=_query_str(params, "detail") or "standard",
+                tz_name=_query_str(params, "tz") or "UTC",
+                version=_query_int(params, "version"),
+            )
+            self._send_json(HTTPStatus.OK, res)
+            return
+
+        if path == "/v1/agent/compare-workouts":
+            if self._require_auth("analytics_read") is None:
+                return
+            res = self.server.agent_analytics.compare_workouts(
+                workout_a=_query_str(params, "workout_a") or "latest",
+                workout_b=_query_str(params, "workout_b") or "previous_similar",
+                detail=_query_str(params, "detail") or "standard",
+                tz_name=_query_str(params, "tz") or "UTC",
+                version=_query_int(params, "version"),
+            )
+            self._send_json(HTTPStatus.OK, res)
+            return
+
+        if path == "/v1/agent/query":
+            if self._require_auth("analytics_read") is None:
+                return
+            res = self.server.agent_analytics.query_training_data(
+                mode=_query_str(params, "mode") or "sessions",
+                weeks=_query_int(params, "weeks") if "weeks" in params else 8,
+                from_date=_query_str(params, "from"),
+                to_date=_query_str(params, "to"),
+                exercise_id=_query_int(params, "exercise_id"),
+                exercise_name=_query_str(params, "exercise_name"),
+                muscle_group=_query_str(params, "muscle_group"),
+                focus_key=_query_str(params, "focus_key"),
+                location_mode_id=_query_int(params, "location_mode_id"),
+                min_rir=_query_int(params, "min_rir"),
+                max_rir=_query_int(params, "max_rir"),
+                limit=_query_int(params, "limit") or 25,
+                detail=_query_str(params, "detail") or "standard",
+                tz_name=_query_str(params, "tz") or "UTC",
+                version=_query_int(params, "version"),
+            )
+            self._send_json(HTTPStatus.OK, res)
+            return
+
+        if path == "/v1/agent/sync-status":
+            if self._require_auth("analytics_read") is None:
+                return
+            res = self.server.agent_analytics.get_sync_status(
+                tz_name=_query_str(params, "tz") or "UTC",
+            )
+            self._send_json(HTTPStatus.OK, res)
             return
 
         if path == "/v1/snapshots":
@@ -378,6 +526,37 @@ class SyncRequestHandler(BaseHTTPRequestHandler):
             self._send_json(http_status, res.to_dict())
             return
 
+        if path == "/v1/live-workout":
+            principal = self._require_auth("upload")
+            if principal is None:
+                return
+            body = self._read_body()
+            device_id = (
+                self.headers.get("X-ToastLift-Device-Id")
+                or _query_str(params, "device_id")
+                or principal.device_id
+                or principal.label
+            )
+            raw_seq = (
+                self.headers.get("X-ToastLift-Client-Sequence")
+                or _query_str(params, "client_sequence")
+            )
+            client_seq = None
+            if raw_seq is not None and raw_seq.strip():
+                try:
+                    client_seq = int(raw_seq.strip())
+                except ValueError as exc:
+                    raise ValidationError("X-ToastLift-Client-Sequence must be an integer.") from exc
+            res = self.server.store.upsert_live_workout(
+                body,
+                device_id=device_id,
+                client_sequence=client_seq,
+                content_encoding=self.headers.get("Content-Encoding", ""),
+                actor=f"token:{principal.label}",
+            )
+            self._send_json(HTTPStatus.OK, res)
+            return
+
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found", "message": f"Unknown route: {path}"})
 
     def _dispatch_post(self) -> None:
@@ -421,6 +600,41 @@ class SyncRequestHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
         params = parse_qs(parsed.query)
+
+        if path == "/v1/live-workout":
+            principal = self._require_auth("upload")
+            if principal is None:
+                return
+            device_id = (
+                self.headers.get("X-ToastLift-Device-Id")
+                or _query_str(params, "device_id")
+                or principal.device_id
+                or principal.label
+            )
+            session_id = (
+                self.headers.get("X-ToastLift-Session-Id")
+                or _query_str(params, "session_id")
+            )
+            raw_seq = (
+                self.headers.get("X-ToastLift-Client-Sequence")
+                or _query_str(params, "client_sequence")
+            )
+            client_seq = None
+            if raw_seq is not None and raw_seq.strip():
+                try:
+                    client_seq = int(raw_seq.strip())
+                except ValueError as exc:
+                    raise ValidationError("X-ToastLift-Client-Sequence must be an integer.") from exc
+            reason = _query_str(params, "reason") or "abandoned"
+            res = self.server.store.clear_live_workout(
+                device_id=device_id,
+                session_id=session_id,
+                client_sequence=client_seq,
+                reason=reason,
+                actor=f"token:{principal.label}",
+            )
+            self._send_json(HTTPStatus.OK, res)
+            return
 
         m = re.fullmatch(r"/v1/backups/(\d+)", path)
         if m:
