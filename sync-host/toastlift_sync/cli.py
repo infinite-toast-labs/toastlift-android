@@ -17,6 +17,7 @@ from .config import SyncHostConfig
 from .crypto import atomic_write_bytes
 from .mcp_server import run_mcp_stdio
 from .server import create_server
+from .sns_notifier import SnsPublishError, WorkoutNotificationService
 from .store import IntegrityError, SnapshotNotFoundError, StoreError, SyncStore
 from .validation import ValidationError
 
@@ -109,6 +110,22 @@ def _cmd_status(args: argparse.Namespace) -> int:
     store = SyncStore(config)
     status = store.get_status()
     _print_json(status)
+    return 0
+
+
+def _cmd_notify_status(args: argparse.Namespace) -> int:
+    config = _build_config(args)
+    store = SyncStore(config)
+    notifier = WorkoutNotificationService(store)
+    _print_json(notifier.get_status(limit=args.limit))
+    return 0
+
+
+def _cmd_notify_test(args: argparse.Namespace) -> int:
+    config = _build_config(args)
+    store = SyncStore(config)
+    notifier = WorkoutNotificationService(store)
+    _print_json(notifier.send_test_notification())
     return 0
 
 
@@ -460,6 +477,13 @@ def build_parser() -> argparse.ArgumentParser:
     tok_rev.add_argument("token_id")
     tok_rev.set_defaults(func=_cmd_token)
 
+    p_ns = sub.add_parser("notify-status", help="Show AWS SNS delayed workout notifier status and queue")
+    p_ns.add_argument("--limit", type=int, default=10)
+    p_ns.set_defaults(func=_cmd_notify_status)
+
+    p_nt = sub.add_parser("notify-test", help="Send a test AWS SNS trigger email immediately")
+    p_nt.set_defaults(func=_cmd_notify_test)
+
     return parser
 
 
@@ -468,7 +492,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))
-    except (ValidationError, SnapshotNotFoundError, IntegrityError, StoreError, FileNotFoundError, ValueError) as exc:
+    except (ValidationError, SnapshotNotFoundError, IntegrityError, StoreError, SnsPublishError, FileNotFoundError, ValueError) as exc:
         print(json.dumps({"error": type(exc).__name__, "message": str(exc)}, indent=2), file=sys.stderr)
         return 1
 

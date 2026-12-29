@@ -666,6 +666,14 @@ sync-status:
 		echo "Service: STOPPED (start with 'make sync-start')"; \
 	fi
 
+sync-notify-status:
+	@set -eu; umask 077; \
+	$(SYNC_ENV) $(SYNC_CLI) notify-status
+
+sync-notify-test:
+	@set -eu; umask 077; \
+	$(SYNC_ENV) $(SYNC_CLI) notify-test
+
 sync-import:
 	@set -eu; umask 077; \
 	[[ -n "$(EXPORT)" && -f "$(EXPORT)" ]] || { echo "Use make sync-import EXPORT=path/to/backup.json [SYNC_DEVICE=name]"; exit 1; }; \

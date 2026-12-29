@@ -16,6 +16,7 @@ from .agent_analytics import AgentAnalyticsService
 from .analytics import TrainingQueryService
 from .auth import AuthPrincipal, TokenManager
 from .config import SyncHostConfig
+from .sns_notifier import WorkoutNotificationService
 from .store import IntegrityError, SnapshotNotFoundError, StoreError, SyncStore
 from .validation import MAX_DECOMPRESSED_BYTES, ValidationError
 
@@ -63,6 +64,7 @@ class ToastLiftSyncServer(ThreadingHTTPServer):
         self.queries = TrainingQueryService(store)
         self.agent_analytics = AgentAnalyticsService(store, self.queries)
         self.tokens = TokenManager(store)
+        self.notifier = WorkoutNotificationService(store)
         self._stop_event = threading.Event()
         self._verifier_thread: Optional[threading.Thread] = None
         super().__init__(server_address, SyncRequestHandler)
@@ -73,6 +75,8 @@ class ToastLiftSyncServer(ThreadingHTTPServer):
                 daemon=True,
             )
             self._verifier_thread.start()
+        if start_verifier_thread:
+            self.notifier.start()
 
     def _periodic_verify_loop(self) -> None:
         interval = max(60, int(self.store.config.verify_interval_seconds))
@@ -84,6 +88,7 @@ class ToastLiftSyncServer(ThreadingHTTPServer):
 
     def shutdown(self) -> None:
         self._stop_event.set()
+        self.notifier.stop()
         super().shutdown()
 
 
@@ -522,6 +527,11 @@ class SyncRequestHandler(BaseHTTPRequestHandler):
                 content_encoding=self.headers.get("Content-Encoding", ""),
                 actor=f"token:{principal.label}",
             )
+            if res.snapshot_version is not None:
+                try:
+                    self.server.notifier.on_snapshot_ingested(res.snapshot_version)
+                except Exception as exc:
+                    sys.stderr.write(f"[toastlift-sync] notifier enqueue error: {exc}\n")
             http_status = HTTPStatus.OK if res.disposition == "deduplicated" else HTTPStatus.CREATED
             self._send_json(http_status, res.to_dict())
             return
