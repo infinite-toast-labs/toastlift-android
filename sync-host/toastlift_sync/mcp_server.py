@@ -179,7 +179,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "get_sync_status",
-        "description": "Check ToastLift backup snapshot freshness, retained backup count, integrity status, and whether a live workout is active.",
+        "description": "Lightweight status check returning the latest_completed_workout cursor (workout_id, title, date, completed_at_utc, minutes_since_completed) for cheap polling, plus backup snapshot freshness, integrity status, and whether a live workout is active.",
         "inputSchema": {
             "type": "object",
             "properties": {
