@@ -1626,12 +1626,39 @@ class AgentAnalyticsService:
         st = self.store.get_status()
         live = st.get("live_workout") or {"active": False}
         latest_snap = st.get("latest_snapshot")
+        latest_ver = st.get("latest_snapshot_version")
         now_dt = datetime.now(timezone.utc)
+        latest_completed_workout: Optional[dict[str, Any]] = None
+        if latest_ver is not None:
+            conn = self.store.connect()
+            try:
+                lw = conn.execute(
+                    """
+                    SELECT performed_workout_id, title, started_at_utc, completed_at_utc
+                    FROM snapshot_workouts
+                    WHERE snapshot_version = ?
+                    ORDER BY completed_at_epoch_us DESC, performed_workout_id DESC
+                    LIMIT 1
+                    """,
+                    (latest_ver,),
+                ).fetchone()
+                if lw is not None:
+                    age_sec = _age_seconds(lw["completed_at_utc"], now_dt)
+                    latest_completed_workout = {
+                        "workout_id": int(lw["performed_workout_id"]),
+                        "title": lw["title"],
+                        "date": _local_date_str(lw["started_at_utc"], tz),
+                        "completed_at_utc": lw["completed_at_utc"],
+                        "minutes_since_completed": round(age_sec / 60.0, 1) if age_sec is not None else None,
+                    }
+            finally:
+                conn.close()
         return {
             "service": "toastlift-sync-host",
             "tz": resolved_tz,
+            "latest_completed_workout": latest_completed_workout,
             "permanent_history": {
-                "latest_snapshot_version": st.get("latest_snapshot_version"),
+                "latest_snapshot_version": latest_ver,
                 "retained_backups": st.get("retained_backups"),
                 "exported_at_utc": latest_snap.get("exported_at_utc") if latest_snap else None,
                 "received_at_utc": latest_snap.get("received_at_utc") if latest_snap else None,

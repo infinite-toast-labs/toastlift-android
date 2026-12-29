@@ -254,6 +254,14 @@ class AgentAnalyticsAndMcpTest(unittest.TestCase):
         )
         self.assertTrue(st["live_workout"]["active"])
         self.assertEqual(st["permanent_history"]["completed_workouts_count"], 3)
+        latest_done = st["latest_completed_workout"]
+        self.assertIsNotNone(latest_done)
+        self.assertEqual(latest_done["workout_id"], 3)
+        self.assertEqual(latest_done["title"], "Upper Session #3")
+        self.assertRegex(latest_done["date"], r"^\d{4}-\d{2}-\d{2}$")
+        self.assertTrue(latest_done["completed_at_utc"])
+        self.assertIsInstance(latest_done["minutes_since_completed"], (int, float))
+        self.assertGreaterEqual(latest_done["minutes_since_completed"], 0)
 
     def test_stdio_stream_roundtrip(self) -> None:
         in_buf = io.StringIO(
