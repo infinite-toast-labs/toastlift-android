@@ -11,6 +11,35 @@ import org.junit.Test
 class HistoryStatsPresentationTest {
 
     @Test
+    fun setsMedalCountsLifetimeSetsAndAdvancesAfterSevenDays() {
+        val earned = LocalDate.of(2026, 4, 30)
+        val metrics = listOf(
+            historyMetric(2, earned, setCount = 20),
+            historyMetric(1, earned.minusDays(10), setCount = 2_490),
+        )
+        fun sets(daysLater: Long) = buildHistoryDashboardData(
+            history = emptyList(),
+            historyWorkoutMetrics = metrics,
+            weeklyGoal = 3,
+            topExercise = null,
+            topEquipment = null,
+            strengthScore = null,
+            today = earned.plusDays(daysLater),
+            zoneId = ZoneOffset.UTC,
+        ).milestoneProgress.single { it.title == "Sets" }
+
+        val medal = sets(6)
+        assertEquals("sets", medal.unit)
+        assertEquals(2_510, medal.current)
+        assertEquals(2_500, medal.celebrationThreshold)
+        assertEquals(1, medal.celebrationDaysRemaining)
+        val next = sets(7)
+        assertEquals(null, next.celebrationThreshold)
+        assertEquals(5_000, next.target)
+        assertEquals(medal.awardedThresholds, next.awardedThresholds)
+    }
+
+    @Test
     fun dashboardWorkoutCountUsesUncappedMetricsInsteadOfRecentFeedSize() {
         val today = LocalDate.of(2026, 4, 30)
         val allMetrics = (1L..25L).map { id ->

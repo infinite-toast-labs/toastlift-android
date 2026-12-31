@@ -111,6 +111,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueryStats
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
@@ -7732,14 +7733,14 @@ private fun milestoneRewardSpec(milestone: MilestoneProgress): RewardVisualSpec 
             },
         )
 
-        "Minutes" -> RewardVisualSpec(
-            icon = Icons.Rounded.Schedule,
+        "Sets" -> RewardVisualSpec(
+            icon = Icons.Rounded.Layers,
             accent = surgeAccent,
-            token = if (achieved) "Endurance Ribbon" else "Clocking In",
+            token = if (achieved) "Set Medal" else "Next Medal",
             message = if (achieved) {
-                "Your training time has stacked into a meaningful block of work."
+                "You earned a new medal for completed sets."
             } else {
-                "Consistent minutes build the kind of momentum that compounds."
+                "Each set you log brings you closer to your next medal."
             },
         )
 
@@ -10387,6 +10388,9 @@ internal fun buildHistoryDashboardData(
     val totalMinutes = metrics.sumOf { it.durationSeconds } / 60
     val totalVolume = metrics.sumOf { it.totalVolume }
     val totalSets = metrics.sumOf { it.setCount }
+    val setThresholds = listOf(
+        10, 50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 25_000, 50_000, 100_000, 250_000,
+    )
     val totalExercises = metrics.sumOf { it.exerciseCount }
     return HistoryDashboardData(
         totalWorkouts = totalWorkouts,
@@ -10432,15 +10436,15 @@ internal fun buildHistoryDashboardData(
                 today = today,
             ),
             buildMilestoneProgress(
-                title = "Minutes",
-                current = totalMinutes,
-                thresholds = listOf(300, 600, 1_200, 2_400),
-                unit = "min",
+                title = "Sets",
+                current = totalSets,
+                thresholds = setThresholds,
+                unit = "sets",
                 reachedDates = milestoneReachedDates(
                     metrics = metrics,
-                    thresholds = listOf(300, 600, 1_200, 2_400),
+                    thresholds = setThresholds,
                     zoneId = zoneId,
-                    contribution = { it.durationSeconds / 60.0 },
+                    contribution = { it.setCount.toDouble() },
                 ),
                 today = today,
             ),
@@ -10796,7 +10800,6 @@ private fun formatMilestoneValue(value: Int, unit: String): String {
     return when (unit) {
         "lb" -> "${formatCompactNumber(value.toDouble())} lb"
         "workouts" -> "${formatCompactNumber(value.toDouble())} workout${if (value == 1) "" else "s"}"
-        "min" -> "${formatCompactNumber(value.toDouble())} min"
         else -> "${formatCompactNumber(value.toDouble())} $unit"
     }
 }
@@ -10807,7 +10810,6 @@ private fun formatMilestoneProgressLabel(current: Int, target: Int, unit: String
     return when (unit) {
         "lb" -> "$currentText / $targetText lb"
         "workouts" -> "$currentText / $targetText workouts"
-        "min" -> "$currentText / $targetText min"
         else -> "$currentText / $targetText $unit"
     }
 }
