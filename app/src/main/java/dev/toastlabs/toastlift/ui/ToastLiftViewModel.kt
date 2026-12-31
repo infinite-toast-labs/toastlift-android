@@ -150,6 +150,11 @@ import dev.toastlabs.toastlift.data.defaultWorkUnitValues
 import dev.toastlabs.toastlift.data.evaluateBountyAfterSetCompletion
 import dev.toastlabs.toastlift.data.appendDistinctTemplateExercise
 import dev.toastlabs.toastlift.data.resolveMuscleTargetContributions
+import dev.toastlabs.toastlift.data.CollectiveMuscleRegion
+import dev.toastlabs.toastlift.data.HYPERTROPHY_BASELINE_SETS_PER_WEEK
+import dev.toastlabs.toastlift.data.HYPERTROPHY_OPTIMAL_UPPER_SETS_PER_WEEK
+import dev.toastlabs.toastlift.data.collectiveMuscleTargetSpecs
+import dev.toastlabs.toastlift.data.resolveCollectiveMuscleTargetContributions
 import dev.toastlabs.toastlift.data.toPendingWorkoutShare
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -336,11 +341,39 @@ data class WeeklyMuscleTargetGroupSummary(
     val muscleSummaries: List<WeeklyMuscleTargetMuscleSummary>,
 )
 
+enum class WeeklyMuscleHypertrophyZone {
+    BelowBaseline,
+    HypertrophyZone,
+    DiminishingReturns,
+}
+
+data class WeeklyCollectiveMuscleSummary(
+    val key: String,
+    val label: String,
+    val subtitle: String? = null,
+    val region: CollectiveMuscleRegion,
+    val completedSets: Double,
+    val directSets: Double = 0.0,
+    val indirectWeightedSets: Double = 0.0,
+    val baselineTargetSets: Double = HYPERTROPHY_BASELINE_SETS_PER_WEEK,
+    val upperTargetSets: Double = HYPERTROPHY_OPTIMAL_UPPER_SETS_PER_WEEK,
+) {
+    val zone: WeeklyMuscleHypertrophyZone
+        get() = when {
+            completedSets > upperTargetSets -> WeeklyMuscleHypertrophyZone.DiminishingReturns
+            completedSets >= baselineTargetSets -> WeeklyMuscleHypertrophyZone.HypertrophyZone
+            else -> WeeklyMuscleHypertrophyZone.BelowBaseline
+        }
+}
+
 data class WeeklyMuscleTargetHistorySummary(
     val weekNumber: Int,
     val completionRatio: Double,
     val range: WeeklyMuscleTargetRange,
     val bucketCompletionRatios: Map<String, Double> = emptyMap(),
+    val collectiveBaselineHitCount: Int = 0,
+    val collectiveMuscleCount: Int = 0,
+    val collectiveRegionBaselineHitCounts: Map<String, Int> = emptyMap(),
 )
 
 data class WeeklyMuscleTargetSummary(
@@ -352,6 +385,7 @@ data class WeeklyMuscleTargetSummary(
     val groupSummaries: List<WeeklyMuscleTargetGroupSummary>,
     val history: List<WeeklyMuscleTargetHistorySummary>,
     val balanceInsight: String? = null,
+    val collectiveMuscleSummaries: List<WeeklyCollectiveMuscleSummary> = emptyList(),
 )
 
 data class ProjectedMuscleInsight(
@@ -1920,6 +1954,19 @@ private data class MuscleAccumulator(
     var completedSets: Double = 0.0,
 )
 
+private data class CollectiveMuscleAccumulator(
+    val key: String,
+    val label: String,
+    val subtitle: String?,
+    val region: CollectiveMuscleRegion,
+    val baselineTargetSets: Double,
+    val upperTargetSets: Double,
+    var directSets: Double = 0.0,
+    var indirectWeightedSets: Double = 0.0,
+) {
+    val completedSets: Double get() = directSets + indirectWeightedSets
+}
+
 private val weeklyMuscleTargetDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM")
 private val weeklyMuscleTargetBaseByGoal = mapOf(
     "Strength" to 8.5,
@@ -1974,6 +2021,15 @@ internal fun buildWeeklyMuscleTargetSummary(
                 bucketCompletionRatios = it.groupSummaries.associate { group ->
                     group.key to if (group.targetSets > 0.0) group.completedSets / group.targetSets else 0.0
                 },
+                collectiveBaselineHitCount = it.collectiveMuscleSummaries.count { muscle ->
+                    muscle.completedSets >= muscle.baselineTargetSets
+                },
+                collectiveMuscleCount = it.collectiveMuscleSummaries.size,
+                collectiveRegionBaselineHitCounts = CollectiveMuscleRegion.entries.associate { region ->
+                    region.storageKey to it.collectiveMuscleSummaries.count { muscle ->
+                        muscle.region == region && muscle.completedSets >= muscle.baselineTargetSets
+                    }
+                },
             )
         }
 
@@ -2010,14 +2066,41 @@ private fun buildWeeklyMuscleTargetWeekSummary(
         )
     }
 
+    val collectiveAccumulators = linkedMapOf<String, CollectiveMuscleAccumulator>().apply {
+        collectiveMuscleTargetSpecs().forEach { spec ->
+            put(
+                spec.key,
+                CollectiveMuscleAccumulator(
+                    key = spec.key,
+                    label = spec.label,
+                    subtitle = spec.subtitle,
+                    region = spec.region,
+                    baselineTargetSets = spec.baselineSetsPerWeek,
+                    upperTargetSets = spec.optimalUpperSetsPerWeek,
+                ),
+            )
+        }
+    }
+
     rows.forEach rowLoop@{ row ->
         if (row.completedSetCount <= 0) return@rowLoop
-        val contributions = resolveMuscleContributions(detail = exerciseDetailsById[row.exerciseId])
+        val detail = exerciseDetailsById[row.exerciseId]
+        val setCount = row.completedSetCount.toDouble()
+        val contributions = resolveMuscleContributions(detail = detail)
         applyMuscleContributions(
             accumulators = accumulators,
             contributions = contributions,
-            setCount = row.completedSetCount.toDouble(),
+            setCount = setCount,
         )
+        resolveCollectiveMuscleTargetContributions(detail = detail).forEach { contribution ->
+            val collective = collectiveAccumulators[contribution.key] ?: return@forEach
+            val weightedSets = setCount * contribution.weight
+            if (contribution.weight >= 1.0) {
+                collective.directSets += weightedSets
+            } else {
+                collective.indirectWeightedSets += weightedSets
+            }
+        }
     }
 
     val groupSummaries = muscleTargetBuckets().mapNotNull { bucket ->
@@ -2050,6 +2133,20 @@ private fun buildWeeklyMuscleTargetWeekSummary(
 
     val targetSets = groupSummaries.sumOf { it.targetSets }
     val completedSets = groupSummaries.sumOf { it.completedSets }
+    val collectiveMuscleSummaries = collectiveAccumulators.values.map { collective ->
+        WeeklyCollectiveMuscleSummary(
+            key = collective.key,
+            label = collective.label,
+            subtitle = collective.subtitle,
+            region = collective.region,
+            completedSets = collective.completedSets,
+            directSets = collective.directSets,
+            indirectWeightedSets = collective.indirectWeightedSets,
+            baselineTargetSets = collective.baselineTargetSets,
+            upperTargetSets = collective.upperTargetSets,
+        )
+    }
+
     return WeeklyMuscleTargetSummary(
         weekNumber = weekIndex,
         overallCompletionRatio = if (targetSets > 0.0) completedSets / targetSets else 0.0,
@@ -2062,6 +2159,7 @@ private fun buildWeeklyMuscleTargetWeekSummary(
         groupSummaries = groupSummaries,
         history = emptyList(),
         balanceInsight = weeklyMuscleTargetBalanceInsight(groupSummaries),
+        collectiveMuscleSummaries = collectiveMuscleSummaries,
     )
 }
 

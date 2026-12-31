@@ -205,4 +205,55 @@ class MuscleTargetTaxonomyTest {
             assertFalse("$exerciseName should not target arm biceps from Biceps Femoris", "biceps" in keys)
         }
     }
+
+    @Test
+    fun collectiveMuscleTargetSpecs_ordersUpperThenLowerByTypicalMassDescending() {
+        val specs = collectiveMuscleTargetSpecs()
+        val upperKeys = specs.filter { it.region == CollectiveMuscleRegion.Upper }.map { it.key }
+        val lowerKeys = specs.filter { it.region == CollectiveMuscleRegion.Lower }.map { it.key }
+
+        assertEquals(listOf("back", "shoulders", "triceps", "chest", "biceps", "forearms"), upperKeys)
+        assertEquals(listOf("quadriceps", "glutes", "adductors", "hamstrings", "calves", "abductors"), lowerKeys)
+        assertEquals(upperKeys + lowerKeys, specs.map { it.key })
+        assertTrue(specs.all { it.baselineSetsPerWeek == 10.0 && it.optimalUpperSetsPerWeek == 20.0 })
+    }
+
+    @Test
+    fun resolveCollectiveMuscleTargetContributions_unifiesShouldersAndBackWithoutPushPullDoubleCounting() {
+        val rearDeltFly = resolveCollectiveMuscleTargetContributions(
+            targetMuscleGroup = "Shoulders",
+            primeMover = "Posterior Deltoids",
+            secondaryMuscle = null,
+            tertiaryMuscle = null,
+            movementPatterns = emptyList(),
+        ).associateBy { it.key }
+
+        assertEquals(setOf("shoulders"), rearDeltFly.keys)
+        assertEquals(1.0, rearDeltFly.getValue("shoulders").weight, 0.001)
+
+        val pullUp = resolveCollectiveMuscleTargetContributions(
+            targetMuscleGroup = "Back",
+            primeMover = "Latissimus Dorsi",
+            secondaryMuscle = "Rhomboids",
+            tertiaryMuscle = "Biceps Brachii",
+            movementPatterns = emptyList(),
+        ).associateBy { it.key }
+
+        assertEquals(setOf("back", "biceps"), pullUp.keys)
+        assertEquals(1.0, pullUp.getValue("back").weight, 0.001)
+        assertEquals(0.5, pullUp.getValue("biceps").weight, 0.001)
+
+        val benchPress = resolveCollectiveMuscleTargetContributions(
+            targetMuscleGroup = "Chest",
+            primeMover = "Pectoralis Major",
+            secondaryMuscle = "Anterior Deltoids",
+            tertiaryMuscle = "Triceps Brachii",
+            movementPatterns = emptyList(),
+        ).associateBy { it.key }
+
+        assertEquals(setOf("chest", "shoulders", "triceps"), benchPress.keys)
+        assertEquals(1.0, benchPress.getValue("chest").weight, 0.001)
+        assertEquals(0.5, benchPress.getValue("shoulders").weight, 0.001)
+        assertEquals(0.5, benchPress.getValue("triceps").weight, 0.001)
+    }
 }
