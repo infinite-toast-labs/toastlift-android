@@ -27,6 +27,31 @@ data class MuscleTargetContribution(
     val weight: Double,
 )
 
+const val HYPERTROPHY_BASELINE_SETS_PER_WEEK = 10.0
+const val HYPERTROPHY_OPTIMAL_UPPER_SETS_PER_WEEK = 20.0
+
+enum class CollectiveMuscleRegion(val storageKey: String, val label: String) {
+    Upper("upper", "Upper Body"),
+    Lower("lower", "Lower Body"),
+}
+
+data class CollectiveMuscleTargetSpec(
+    val key: String,
+    val label: String,
+    val subtitle: String? = null,
+    val region: CollectiveMuscleRegion,
+    val typicalMassRank: Int,
+    val baselineSetsPerWeek: Double = HYPERTROPHY_BASELINE_SETS_PER_WEEK,
+    val optimalUpperSetsPerWeek: Double = HYPERTROPHY_OPTIMAL_UPPER_SETS_PER_WEEK,
+)
+
+data class CollectiveMuscleTargetContribution(
+    val key: String,
+    val label: String,
+    val region: CollectiveMuscleRegion,
+    val weight: Double,
+)
+
 private val pushSubcategories = listOf(
     MuscleTargetSubcategory(
         key = "chest",
@@ -434,6 +459,154 @@ fun muscleTargetBucketSubcategoryKeys(bucketKeys: Set<String>, subcategoryKeys: 
         .mapNotNull(::normalizeMuscleTargetBucketKey)
         .flatMap { bucket -> muscleTargetSubcategoriesForBucket(bucket).map(MuscleTargetSubcategory::key) }
     return (selectedSubcategories + selectedBucketSubcategories).toSet()
+}
+
+// Ordered by typical anatomical muscle mass descending within each region
+// (Upper: Holzbaur et al. 2007 MRI volumes; Lower: Handsfield et al. 2014 MRI volumes).
+private val collectiveMuscleSpecs = listOf(
+    CollectiveMuscleTargetSpec(
+        key = "back",
+        label = "Back",
+        subtitle = "Lats, upper back & traps",
+        region = CollectiveMuscleRegion.Upper,
+        typicalMassRank = 1,
+    ),
+    CollectiveMuscleTargetSpec(
+        key = "shoulders",
+        label = "Shoulders",
+        subtitle = "Front, side & rear delts",
+        region = CollectiveMuscleRegion.Upper,
+        typicalMassRank = 2,
+    ),
+    CollectiveMuscleTargetSpec(
+        key = "triceps",
+        label = "Triceps",
+        region = CollectiveMuscleRegion.Upper,
+        typicalMassRank = 3,
+    ),
+    CollectiveMuscleTargetSpec(
+        key = "chest",
+        label = "Chest",
+        region = CollectiveMuscleRegion.Upper,
+        typicalMassRank = 4,
+    ),
+    CollectiveMuscleTargetSpec(
+        key = "biceps",
+        label = "Biceps",
+        region = CollectiveMuscleRegion.Upper,
+        typicalMassRank = 5,
+    ),
+    CollectiveMuscleTargetSpec(
+        key = "forearms",
+        label = "Forearms",
+        region = CollectiveMuscleRegion.Upper,
+        typicalMassRank = 6,
+    ),
+    CollectiveMuscleTargetSpec(
+        key = "quadriceps",
+        label = "Quadriceps",
+        region = CollectiveMuscleRegion.Lower,
+        typicalMassRank = 1,
+    ),
+    CollectiveMuscleTargetSpec(
+        key = "glutes",
+        label = "Glutes",
+        region = CollectiveMuscleRegion.Lower,
+        typicalMassRank = 2,
+    ),
+    CollectiveMuscleTargetSpec(
+        key = "adductors",
+        label = "Adductors",
+        region = CollectiveMuscleRegion.Lower,
+        typicalMassRank = 3,
+    ),
+    CollectiveMuscleTargetSpec(
+        key = "hamstrings",
+        label = "Hamstrings",
+        region = CollectiveMuscleRegion.Lower,
+        typicalMassRank = 4,
+    ),
+    CollectiveMuscleTargetSpec(
+        key = "calves",
+        label = "Calves",
+        region = CollectiveMuscleRegion.Lower,
+        typicalMassRank = 5,
+    ),
+    CollectiveMuscleTargetSpec(
+        key = "abductors",
+        label = "Abductors",
+        region = CollectiveMuscleRegion.Lower,
+        typicalMassRank = 6,
+    ),
+)
+
+private val collectiveMuscleSpecByKey = collectiveMuscleSpecs.associateBy(CollectiveMuscleTargetSpec::key)
+
+fun collectiveMuscleTargetSpecs(): List<CollectiveMuscleTargetSpec> = collectiveMuscleSpecs
+
+fun normalizeCollectiveMuscleTargetKey(value: String?): String? {
+    return when (val subcategoryKey = normalizeMuscleTargetSubcategoryKey(value)) {
+        "front_delts", "side_delts", "rear_delts", "shoulders" -> "shoulders"
+        "lats", "upper_back", "traps", "back" -> "back"
+        else -> subcategoryKey?.takeIf { it in collectiveMuscleSpecByKey }
+    }
+}
+
+fun resolveCollectiveMuscleTargetContributions(detail: ExerciseDetail?): List<CollectiveMuscleTargetContribution> {
+    if (detail == null) return emptyList()
+    return resolveCollectiveMuscleTargetContributions(
+        targetMuscleGroup = detail.summary.targetMuscleGroup,
+        primeMover = detail.primeMover,
+        secondaryMuscle = detail.secondaryMuscle,
+        tertiaryMuscle = detail.tertiaryMuscle,
+        movementPatterns = detail.movementPatterns,
+    )
+}
+
+fun resolveCollectiveMuscleTargetContributions(
+    targetMuscleGroup: String?,
+    primeMover: String?,
+    secondaryMuscle: String?,
+    tertiaryMuscle: String?,
+    movementPatterns: List<String>,
+): List<CollectiveMuscleTargetContribution> {
+    val contributions = linkedMapOf<String, CollectiveMuscleTargetContribution>()
+
+    fun add(muscleName: String?, weight: Double) {
+        val key = normalizeCollectiveMuscleTargetKey(muscleName) ?: return
+        val spec = collectiveMuscleSpecByKey[key] ?: return
+        val existing = contributions[key]
+        if (existing == null || weight > existing.weight) {
+            contributions[key] = CollectiveMuscleTargetContribution(
+                key = spec.key,
+                label = spec.label,
+                region = spec.region,
+                weight = weight,
+            )
+        }
+    }
+
+    add(targetMuscleGroup, 1.0)
+    add(primeMover, 1.0)
+    add(secondaryMuscle, 0.5)
+    add(tertiaryMuscle, 0.5)
+
+    if (contributions.isNotEmpty()) return contributions.values.toList()
+
+    fallbackMuscleTargetContributions(movementPatterns.map(::normalizeMuscleTargetToken)).forEach { fallback ->
+        val key = normalizeCollectiveMuscleTargetKey(fallback.subcategoryKey) ?: return@forEach
+        val spec = collectiveMuscleSpecByKey[key] ?: return@forEach
+        val existing = contributions[key]
+        if (existing == null || fallback.weight > existing.weight) {
+            contributions[key] = CollectiveMuscleTargetContribution(
+                key = spec.key,
+                label = spec.label,
+                region = spec.region,
+                weight = fallback.weight,
+            )
+        }
+    }
+    return contributions.values.toList()
 }
 
 internal fun knownCatalogMuscleTargetMappings(): Map<String, String?> = knownCatalogMuscleTargetSubcategoryKeys

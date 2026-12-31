@@ -102,6 +102,74 @@ class ProgramWeeklyMuscleTargetsTest {
         assertEquals(0.0, summary.history.last().completionRatio, 0.001)
     }
 
+    @Test
+    fun buildWeeklyMuscleTargetSummary_populatesCollectiveHypertrophyZonesAndOrder() {
+        val summary = buildWeeklyMuscleTargetSummary(
+            profile = profile(),
+            rows = listOf(
+                // 10 sets Bench Press -> Chest 10 direct, Shoulders 5 synergist, Triceps 5 synergist
+                row("2026-03-16T10:00:00Z", 101L, 10),
+                // 6 sets Rear Delt Fly -> Shoulders +6 direct (total 11 -> HypertrophyZone), Back 0
+                row("2026-03-17T10:00:00Z", 102L, 6),
+                // 22 sets Lat Pulldown -> Back 22 direct (DiminishingReturns), Biceps 11 synergist (HypertrophyZone)
+                row("2026-03-18T10:00:00Z", 201L, 22),
+                // 8 sets Squat -> Quads 8 direct (BelowBaseline), Glutes 4 synergist
+                row("2026-03-19T10:00:00Z", 301L, 8),
+            ),
+            exerciseDetailsById = mapOf(
+                101L to detail(exerciseId = 101L, target = "Chest", prime = "Pectoralis Major", secondary = "Anterior Deltoids", tertiary = "Triceps Brachii"),
+                102L to detail(exerciseId = 102L, target = "Shoulders", prime = "Posterior Deltoids"),
+                201L to detail(exerciseId = 201L, target = "Back", prime = "Latissimus Dorsi", secondary = "Rhomboids", tertiary = "Biceps Brachii"),
+                301L to detail(exerciseId = 301L, target = "Quadriceps", prime = "Quadriceps Femoris", secondary = "Gluteus Maximus"),
+            ),
+            now = LocalDate.of(2026, 3, 20),
+            zoneId = ZoneOffset.UTC,
+            historyLimit = 1,
+        )
+
+        assertEquals(
+            listOf(
+                "back", "shoulders", "triceps", "chest", "biceps", "forearms",
+                "quadriceps", "glutes", "adductors", "hamstrings", "calves", "abductors",
+            ),
+            summary.collectiveMuscleSummaries.map { it.key },
+        )
+
+        val byKey = summary.collectiveMuscleSummaries.associateBy { it.key }
+
+        val back = byKey.getValue("back")
+        assertEquals(22.0, back.completedSets, 0.001)
+        assertEquals(22.0, back.directSets, 0.001)
+        assertEquals(0.0, back.indirectWeightedSets, 0.001)
+        assertEquals(WeeklyMuscleHypertrophyZone.DiminishingReturns, back.zone)
+
+        val shoulders = byKey.getValue("shoulders")
+        assertEquals(11.0, shoulders.completedSets, 0.001)
+        assertEquals(6.0, shoulders.directSets, 0.001)
+        assertEquals(5.0, shoulders.indirectWeightedSets, 0.001)
+        assertEquals(WeeklyMuscleHypertrophyZone.HypertrophyZone, shoulders.zone)
+
+        val chest = byKey.getValue("chest")
+        assertEquals(10.0, chest.completedSets, 0.001)
+        assertEquals(WeeklyMuscleHypertrophyZone.HypertrophyZone, chest.zone)
+
+        val biceps = byKey.getValue("biceps")
+        assertEquals(11.0, biceps.completedSets, 0.001)
+        assertEquals(0.0, biceps.directSets, 0.001)
+        assertEquals(11.0, biceps.indirectWeightedSets, 0.001)
+        assertEquals(WeeklyMuscleHypertrophyZone.HypertrophyZone, biceps.zone)
+
+        val quads = byKey.getValue("quadriceps")
+        assertEquals(8.0, quads.completedSets, 0.001)
+        assertEquals(WeeklyMuscleHypertrophyZone.BelowBaseline, quads.zone)
+
+        val latestHistory = summary.history.last()
+        assertEquals(4, latestHistory.collectiveBaselineHitCount)
+        assertEquals(12, latestHistory.collectiveMuscleCount)
+        assertEquals(4, latestHistory.collectiveRegionBaselineHitCounts["upper"])
+        assertEquals(0, latestHistory.collectiveRegionBaselineHitCounts["lower"])
+    }
+
     private fun row(
         startedAtUtc: String,
         exerciseId: Long,
@@ -135,6 +203,7 @@ class ProgramWeeklyMuscleTargetsTest {
         target: String,
         prime: String? = null,
         secondary: String? = null,
+        tertiary: String? = null,
     ): ExerciseDetail {
         return ExerciseDetail(
             summary = ExerciseSummary(
@@ -151,7 +220,7 @@ class ProgramWeeklyMuscleTargetsTest {
             notes = null,
             primeMover = prime,
             secondaryMuscle = secondary,
-            tertiaryMuscle = null,
+            tertiaryMuscle = tertiary,
             posture = "Standing",
             laterality = "Bilateral",
             classification = "Compound",

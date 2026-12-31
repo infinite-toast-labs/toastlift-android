@@ -345,6 +345,7 @@ import dev.toastlabs.toastlift.data.generatedWorkoutFocusDisplayName
 import dev.toastlabs.toastlift.data.isValidWorkoutDurationMinutes
 import dev.toastlabs.toastlift.data.intensityPrescriptionIntentForFocusKey
 import dev.toastlabs.toastlift.data.muscleTargetBuckets
+import dev.toastlabs.toastlift.data.CollectiveMuscleRegion
 import dev.toastlabs.toastlift.data.muscleTargetSubcategoriesForBucket
 import dev.toastlabs.toastlift.data.normalizeExerciseVideoLinkLabel
 import dev.toastlabs.toastlift.data.normalizeExerciseVideoLinkUrl
@@ -6725,6 +6726,7 @@ private class HistoryNavigationState(
     var bountyCardScopeName by mutableStateOf("All")
     var workoutsPageIndex by mutableStateOf(0)
     val weeklyMuscleTargetExpandedGroups: SnapshotStateMap<String, Boolean> = mutableStateMapOf()
+    var weeklyMuscleTargetsViewMode by mutableStateOf(WeeklyMuscleTargetsViewMode.Split)
 }
 
 @Composable
@@ -6876,6 +6878,8 @@ private fun HistoryScreen(
             summary = weeklyMuscleTargets,
             listState = navigationState.weeklyMuscleTargetsListState,
             expandedByGroup = navigationState.weeklyMuscleTargetExpandedGroups,
+            viewMode = navigationState.weeklyMuscleTargetsViewMode,
+            onViewModeChange = { navigationState.weeklyMuscleTargetsViewMode = it },
             onBack = { navigationState.destination = "dashboard" },
             onOpenLibraryMuscleTarget = onOpenLibraryMuscleTarget,
         )
@@ -7156,6 +7160,8 @@ private fun MinimalHistoryScreen(
             summary = weeklyMuscleTargets,
             listState = navigationState.weeklyMuscleTargetsListState,
             expandedByGroup = navigationState.weeklyMuscleTargetExpandedGroups,
+            viewMode = navigationState.weeklyMuscleTargetsViewMode,
+            onViewModeChange = { navigationState.weeklyMuscleTargetsViewMode = it },
             onBack = { navigationState.destination = "dashboard" },
             onOpenLibraryMuscleTarget = onOpenLibraryMuscleTarget,
         )
@@ -21926,11 +21932,18 @@ private fun WeeklyMuscleTargetHexagon(
     }
 }
 
+private enum class WeeklyMuscleTargetsViewMode(val label: String) {
+    Split("Push / Pull / Legs"),
+    PerMuscle("By Muscle"),
+}
+
 @Composable
 private fun WeeklyMuscleTargetsDetailScreen(
     summary: WeeklyMuscleTargetSummary,
     listState: LazyListState,
     expandedByGroup: SnapshotStateMap<String, Boolean>,
+    viewMode: WeeklyMuscleTargetsViewMode,
+    onViewModeChange: (WeeklyMuscleTargetsViewMode) -> Unit,
     onBack: () -> Unit,
     onOpenLibraryMuscleTarget: (String) -> Unit,
 ) {
@@ -21955,11 +21968,402 @@ private fun WeeklyMuscleTargetsDetailScreen(
             )
         }
         item {
-            WeeklyMuscleTargetsCard(
-                summary = summary,
-                expandedByGroup = expandedByGroup,
+            ChoiceChipRow(
+                values = WeeklyMuscleTargetsViewMode.entries.map(WeeklyMuscleTargetsViewMode::label),
+                selected = viewMode.label,
+                onSelect = { label ->
+                    WeeklyMuscleTargetsViewMode.entries
+                        .firstOrNull { it.label == label }
+                        ?.let(onViewModeChange)
+                },
+            )
+        }
+        item {
+            when (viewMode) {
+                WeeklyMuscleTargetsViewMode.Split -> WeeklyMuscleTargetsCard(
+                    summary = summary,
+                    expandedByGroup = expandedByGroup,
+                    onOpenLibraryMuscleTarget = onOpenLibraryMuscleTarget,
+                )
+                WeeklyMuscleTargetsViewMode.PerMuscle -> WeeklyCollectiveMuscleTargetsCard(
+                    summary = summary,
+                    onOpenLibraryMuscleTarget = onOpenLibraryMuscleTarget,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+@OptIn(ExperimentalLayoutApi::class)
+private fun WeeklyCollectiveMuscleTargetsCard(
+    summary: WeeklyMuscleTargetSummary,
+    onOpenLibraryMuscleTarget: (String) -> Unit,
+) {
+    val muscles = summary.collectiveMuscleSummaries
+    val upperMuscles = remember(muscles) {
+        muscles.filter { it.region == CollectiveMuscleRegion.Upper }
+    }
+    val lowerMuscles = remember(muscles) {
+        muscles.filter { it.region == CollectiveMuscleRegion.Lower }
+    }
+    val baselineHitCount = remember(muscles) {
+        muscles.count { it.completedSets >= it.baselineTargetSets }
+    }
+    val inZoneCount = remember(muscles) {
+        muscles.count { it.zone == WeeklyMuscleHypertrophyZone.HypertrophyZone }
+    }
+    val diminishingCount = remember(muscles) {
+        muscles.count { it.zone == WeeklyMuscleHypertrophyZone.DiminishingReturns }
+    }
+    val belowBaselineCount = remember(muscles) {
+        muscles.count { it.zone == WeeklyMuscleHypertrophyZone.BelowBaseline }
+    }
+    val totalCollectiveSets = remember(muscles) {
+        muscles.sumOf { it.completedSets }
+    }
+    val baselineProgress = remember(muscles) {
+        if (muscles.isEmpty()) {
+            0f
+        } else {
+            (muscles.sumOf { (it.completedSets / it.baselineTargetSets).coerceIn(0.0, 1.0) } / muscles.size).toFloat()
+        }
+    }
+    val statusInsight = when {
+        inZoneCount > 0 || diminishingCount > 0 -> buildString {
+            append("$inZoneCount in 10–20 hypertrophy zone • $belowBaselineCount below 10 baseline")
+            if (diminishingCount > 0) {
+                append(" • $diminishingCount past 20")
+            }
+            append(".")
+        }
+        totalCollectiveSets > 0.0 ->
+            "${decimalString(totalCollectiveSets)} weighted sets logged across muscles building toward the 10-set baseline."
+        else ->
+            "Aim for 10–20 hard sets per muscle/week (10 = high-efficiency baseline)."
+    }
+
+    FeatureCard {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        "Per-Muscle Hypertrophy",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        "This Week • ${weeklyMuscleTargetRangeLabel(summary.range)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                MiniTag(
+                    text = "$baselineHitCount/${muscles.size} at 10+",
+                    accent = (if (baselineHitCount > 0) surgeAccent else momentumAccent).start.copy(alpha = 0.2f),
+                )
+            }
+            Text(
+                statusInsight,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                "Target 10–20 weighted sets/muscle/week (10 = baseline; diminishing returns >20). Direct = 1 set, synergist = 0.5 sets.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.82f)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(baselineProgress)
+                            .height(8.dp)
+                            .background(
+                                (if (baselineHitCount == muscles.size && muscles.isNotEmpty()) surgeAccent else momentumAccent).color,
+                                shape = RoundedCornerShape(999.dp),
+                            ),
+                    )
+                }
+                Text(
+                    "Bar scale: 0 → 10 baseline (tick) → 20 optimal cap",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (upperMuscles.isNotEmpty()) {
+                WeeklyCollectiveRegionSection(
+                    title = CollectiveMuscleRegion.Upper.label,
+                    muscles = upperMuscles,
+                    onOpenLibraryMuscleTarget = onOpenLibraryMuscleTarget,
+                )
+            }
+            if (lowerMuscles.isNotEmpty()) {
+                WeeklyCollectiveRegionSection(
+                    title = CollectiveMuscleRegion.Lower.label,
+                    muscles = lowerMuscles,
+                    onOpenLibraryMuscleTarget = onOpenLibraryMuscleTarget,
+                )
+            }
+            if (summary.history.isNotEmpty()) {
+                Divider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Recent Weeks",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        summary.history.forEach { history ->
+                            WeeklyCollectiveHistoryChip(
+                                summary = history,
+                                isCurrentWeek = history.weekNumber == summary.weekNumber,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WeeklyCollectiveRegionSection(
+    title: String,
+    muscles: List<WeeklyCollectiveMuscleSummary>,
+    onOpenLibraryMuscleTarget: (String) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                title.uppercase(),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                "Typical mass ↓",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        muscles.forEach { muscle ->
+            WeeklyCollectiveMuscleRowCard(
+                muscle = muscle,
                 onOpenLibraryMuscleTarget = onOpenLibraryMuscleTarget,
             )
+        }
+    }
+}
+
+@Composable
+private fun WeeklyCollectiveMuscleRowCard(
+    muscle: WeeklyCollectiveMuscleSummary,
+    onOpenLibraryMuscleTarget: (String) -> Unit,
+) {
+    val accent = when (muscle.zone) {
+        WeeklyMuscleHypertrophyZone.BelowBaseline -> momentumAccent
+        WeeklyMuscleHypertrophyZone.HypertrophyZone -> surgeAccent
+        WeeklyMuscleHypertrophyZone.DiminishingReturns -> emberAccent
+    }
+    val upperCap = muscle.upperTargetSets.coerceAtLeast(1.0)
+    val fillFraction = (muscle.completedSets / upperCap).coerceIn(0.0, 1.0).toFloat()
+    val baselineMarkerFraction = (muscle.baselineTargetSets / upperCap).coerceIn(0.0, 1.0).toFloat()
+    val primaryStatusLabel = when (muscle.zone) {
+        WeeklyMuscleHypertrophyZone.BelowBaseline ->
+            "${decimalString((muscle.baselineTargetSets - muscle.completedSets).coerceAtLeast(0.0))} to ${decimalString(muscle.baselineTargetSets)}"
+        WeeklyMuscleHypertrophyZone.HypertrophyZone -> "In 10–20 zone"
+        WeeklyMuscleHypertrophyZone.DiminishingReturns ->
+            "${decimalString((muscle.completedSets - muscle.upperTargetSets).coerceAtLeast(0.0))} past ${decimalString(muscle.upperTargetSets)}"
+    }
+    val secondaryStatusLabel = when (muscle.zone) {
+        WeeklyMuscleHypertrophyZone.BelowBaseline -> "to baseline"
+        WeeklyMuscleHypertrophyZone.HypertrophyZone -> {
+            val toCap = (muscle.upperTargetSets - muscle.completedSets).coerceAtLeast(0.0)
+            if (toCap > 0.0) "${decimalString(toCap)} to ${decimalString(muscle.upperTargetSets)} cap" else "at 20 cap"
+        }
+        WeeklyMuscleHypertrophyZone.DiminishingReturns -> "diminishing returns"
+    }
+    val volumeDetail = buildString {
+        append("${decimalString(muscle.completedSets)} / ${decimalString(muscle.baselineTargetSets)}–${decimalString(muscle.upperTargetSets)} sets")
+        if (muscle.indirectWeightedSets > 0.0) {
+            append(" • ${decimalString(muscle.directSets)} direct + ${decimalString(muscle.indirectWeightedSets)} synergist")
+        }
+    }
+
+    FeatureCard(
+        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f),
+        border = BorderStroke(
+            1.dp,
+            when (muscle.zone) {
+                WeeklyMuscleHypertrophyZone.BelowBaseline -> MaterialTheme.colorScheme.outline.copy(alpha = 0.14f)
+                WeeklyMuscleHypertrophyZone.HypertrophyZone -> surgeAccent.start.copy(alpha = 0.35f)
+                WeeklyMuscleHypertrophyZone.DiminishingReturns -> emberAccent.start.copy(alpha = 0.38f)
+            },
+        ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = { onOpenLibraryMuscleTarget(muscle.key) })
+                .semantics {
+                    contentDescription = "Open Library filtered to ${muscle.label}"
+                    role = Role.Button
+                }
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        muscle.label,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    muscle.subtitle?.let { subtitle ->
+                        Text(
+                            subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        volumeDetail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        primaryStatusLabel,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = when (muscle.zone) {
+                            WeeklyMuscleHypertrophyZone.BelowBaseline -> MaterialTheme.colorScheme.onSurface
+                            WeeklyMuscleHypertrophyZone.HypertrophyZone -> accent.start
+                            WeeklyMuscleHypertrophyZone.DiminishingReturns -> accent.start
+                        },
+                    )
+                    Text(
+                        secondaryStatusLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(10.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                val markerOffset = (maxWidth * baselineMarkerFraction - 1.dp).coerceAtLeast(0.dp)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(fillFraction)
+                            .height(6.dp)
+                            .background(
+                                accent.color,
+                                shape = RoundedCornerShape(999.dp),
+                            ),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .offset(x = markerOffset)
+                        .width(2.dp)
+                        .height(10.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)),
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WeeklyCollectiveHistoryChip(
+    summary: WeeklyMuscleTargetHistorySummary,
+    isCurrentWeek: Boolean,
+) {
+    val accent = if (isCurrentWeek) momentumAccent else surgeAccent
+    FeatureCard(
+        fullWidth = false,
+        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f),
+        border = BorderStroke(
+            1.dp,
+            if (isCurrentWeek) accent.start.copy(alpha = 0.35f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.14f),
+        ),
+        elevation = 4.dp,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                "${summary.collectiveBaselineHitCount}/${summary.collectiveMuscleCount} at 10+",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Black,
+            )
+            Text(
+                weeklyMuscleTargetRangeLabel(summary.range),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (summary.collectiveRegionBaselineHitCounts.isNotEmpty()) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    CollectiveMuscleRegion.entries.forEach { region ->
+                        summary.collectiveRegionBaselineHitCounts[region.storageKey]?.let { hitCount ->
+                            MiniTag(
+                                text = "${region.label.take(2).uppercase()} $hitCount",
+                                accent = (if (region == CollectiveMuscleRegion.Upper) momentumAccent else surgeAccent).start.copy(alpha = 0.16f),
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
