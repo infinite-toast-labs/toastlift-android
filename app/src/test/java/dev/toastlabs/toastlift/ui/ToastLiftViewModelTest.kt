@@ -1029,6 +1029,56 @@ class ToastLiftViewModelTest {
     }
 
     @Test
+    fun toggleSessionSetCompleteInActiveSession_autoResumesPausedWorkoutWhenCompletingSet() {
+        val session = ActiveSession(
+            title = "Gym Upper Day",
+            origin = "generated",
+            locationModeId = 2L,
+            startedAtUtc = "2026-03-20T10:00:00Z",
+            exercises = listOf(
+                sessionExercise(id = 101L, name = "Bench Press", completedSets = listOf(false, false, false)),
+            ),
+        ).pause(Instant.parse("2026-03-20T10:05:00Z"))
+
+        val updated = toggleSessionSetCompleteInActiveSession(
+            session = session,
+            exerciseIndex = 0,
+            setIndex = 0,
+            at = Instant.parse("2026-03-20T10:06:30Z"),
+        )
+
+        assertFalse(updated.isPaused)
+        assertNull(updated.pausedAtUtc)
+        assertEquals(90, updated.accumulatedPausedSeconds)
+        assertTrue(updated.exercises[0].sets.first().completed)
+    }
+
+    @Test
+    fun toggleSessionSetCompleteInActiveSession_uncheckingSetKeepsPausedWorkoutPaused() {
+        val session = ActiveSession(
+            title = "Gym Upper Day",
+            origin = "generated",
+            locationModeId = 2L,
+            startedAtUtc = "2026-03-20T10:00:00Z",
+            exercises = listOf(
+                sessionExercise(id = 101L, name = "Bench Press", completedSets = listOf(true, false, false)),
+            ),
+        ).pause(Instant.parse("2026-03-20T10:05:00Z"))
+
+        val updated = toggleSessionSetCompleteInActiveSession(
+            session = session,
+            exerciseIndex = 0,
+            setIndex = 0,
+            at = Instant.parse("2026-03-20T10:06:30Z"),
+        )
+
+        assertTrue(updated.isPaused)
+        assertEquals("2026-03-20T10:05:00Z", updated.pausedAtUtc)
+        assertEquals(0, updated.accumulatedPausedSeconds)
+        assertFalse(updated.exercises[0].sets.first().completed)
+    }
+
+    @Test
     fun logNextSessionSetInActiveSession_autoResumesPausedWorkout() {
         val session = ActiveSession(
             title = "Gym Upper Day",

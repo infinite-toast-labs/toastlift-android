@@ -22136,9 +22136,15 @@ private fun WeeklyCollectiveMuscleTargetsCard(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        val regionTotals = remember(muscles) {
+                            CollectiveMuscleRegion.entries.associate { region ->
+                                region.storageKey to muscles.count { it.region == region }
+                            }
+                        }
                         summary.history.forEach { history ->
                             WeeklyCollectiveHistoryChip(
                                 summary = history,
+                                regionTotals = regionTotals,
                                 isCurrentWeek = history.weekNumber == summary.weekNumber,
                             )
                         }
@@ -22328,21 +22334,23 @@ private fun WeeklyCollectiveMuscleRowCard(
 @Composable
 private fun WeeklyCollectiveHistoryChip(
     summary: WeeklyMuscleTargetHistorySummary,
+    regionTotals: Map<String, Int>,
     isCurrentWeek: Boolean,
 ) {
     val accent = if (isCurrentWeek) momentumAccent else surgeAccent
+    val cardContainer = MaterialTheme.colorScheme.surfaceVariant
+        .copy(alpha = 0.72f)
+        .compositeOver(MaterialTheme.colorScheme.surface)
     FeatureCard(
         fullWidth = false,
-        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f),
+        containerColor = cardContainer,
         border = BorderStroke(
             1.dp,
-            if (isCurrentWeek) accent.start.copy(alpha = 0.35f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.14f),
+            if (isCurrentWeek) accent.start.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.16f),
         ),
-        elevation = 4.dp,
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
                 "${summary.collectiveBaselineHitCount}/${summary.collectiveMuscleCount} at 10+",
@@ -22355,11 +22363,21 @@ private fun WeeklyCollectiveHistoryChip(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (summary.collectiveRegionBaselineHitCounts.isNotEmpty()) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     CollectiveMuscleRegion.entries.forEach { region ->
                         summary.collectiveRegionBaselineHitCounts[region.storageKey]?.let { hitCount ->
+                            val regionLabel = when (region) {
+                                CollectiveMuscleRegion.Upper -> "Upper"
+                                CollectiveMuscleRegion.Lower -> "Lower"
+                            }
+                            val total = regionTotals[region.storageKey]
+                            val tagText = if (total != null && total > 0) {
+                                "$regionLabel $hitCount/$total"
+                            } else {
+                                "$regionLabel $hitCount"
+                            }
                             MiniTag(
-                                text = "${region.label.take(2).uppercase()} $hitCount",
+                                text = tagText,
                                 accent = (if (region == CollectiveMuscleRegion.Upper) momentumAccent else surgeAccent).start.copy(alpha = 0.16f),
                             )
                         }
@@ -22667,18 +22685,19 @@ private fun WeeklyMuscleTargetHistoryChip(
     isCurrentWeek: Boolean,
 ) {
     val accent = if (isCurrentWeek) momentumAccent else surgeAccent
+    val cardContainer = MaterialTheme.colorScheme.surfaceVariant
+        .copy(alpha = 0.72f)
+        .compositeOver(MaterialTheme.colorScheme.surface)
     FeatureCard(
         fullWidth = false,
-        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f),
+        containerColor = cardContainer,
         border = BorderStroke(
             1.dp,
-            if (isCurrentWeek) accent.start.copy(alpha = 0.35f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.14f),
+            if (isCurrentWeek) accent.start.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.16f),
         ),
-        elevation = 4.dp,
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
                 percentString(summary.completionRatio.coerceIn(0.0, 1.0)),
