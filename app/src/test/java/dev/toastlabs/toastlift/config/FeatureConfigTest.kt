@@ -7,6 +7,21 @@ import org.junit.Test
 
 class FeatureConfigTest {
     @Test
+    fun restTimerSound_isIndependentOfDeveloperSettings() {
+        val fallback = FeatureConfigLoader.fromJson("""{"schemaVersion":1}""", productionDefaults = true)
+        assertFalse(resolveProfileFeatureVisibility(fallback).restTimerSound)
+        for ((variant, name) in listOf("main" to "production", "debug" to "debug", "zstore" to "zstore")) {
+            val json = File("src/$variant/assets/feature-config.$name.json").readText()
+            val config = FeatureConfigLoader.fromJson(json, productionDefaults = variant != "debug")
+            val profile = resolveProfileFeatureVisibility(config)
+            assertTrue(profile.restTimerSound)
+            if (variant != "debug") assertFalse(profile.developerSettings)
+            val disabled = config.applyOverrides(mapOf(FeatureFlagKey.PROFILE_REST_TIMER_SOUND to false))
+            assertFalse(resolveProfileFeatureVisibility(disabled).restTimerSound)
+        }
+    }
+
+    @Test
     fun swapHistory_isExplicitlyEnabledInEachAsset() {
         assertFalse(FeatureConfigLoader.fromJson("""{"schemaVersion":1}""", productionDefaults = true).generate.swapHistory)
         for ((variant, name) in listOf("main" to "production", "debug" to "debug", "zstore" to "zstore")) {

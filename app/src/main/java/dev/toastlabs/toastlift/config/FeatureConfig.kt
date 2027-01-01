@@ -86,6 +86,7 @@ data class AppFeatureConfig(
         val aiSettings: Boolean = true,
         val programSettings: Boolean = true,
         val smartPickerTarget: Boolean = true,
+        val restTimerSound: Boolean = true,
         val developerSettings: Boolean = true,
         val dataControls: Boolean = true,
     )
@@ -187,6 +188,7 @@ object FeatureConfigLoader {
                 aiSettings = profile.boolean("aiSettings", fallback.profile.aiSettings),
                 programSettings = profile.boolean("programSettings", fallback.profile.programSettings),
                 smartPickerTarget = profile.boolean("smartPickerTarget", fallback.profile.smartPickerTarget),
+                restTimerSound = profile.boolean("restTimerSound", fallback.profile.restTimerSound),
                 developerSettings = profile.boolean("developerSettings", fallback.profile.developerSettings),
                 dataControls = profile.boolean("dataControls", fallback.profile.dataControls),
             ),
@@ -240,6 +242,7 @@ object FeatureConfigLoader {
                 aiSettings = false,
                 programSettings = false,
                 smartPickerTarget = false,
+                restTimerSound = false,
                 developerSettings = false,
             ),
         )
@@ -576,6 +579,14 @@ enum class FeatureFlagKey(
         read = { it.profile.smartPickerTarget },
         write = { cfg, v -> cfg.copy(profile = cfg.profile.copy(smartPickerTarget = v)) },
     ),
+    PROFILE_REST_TIMER_SOUND(
+        storageKey = "screens.profile.restTimerSound",
+        section = FeatureFlagSection.PROFILE,
+        label = "Rest Timer Sound",
+        description = "Show the rest timer sound switch and Android sound settings.",
+        read = { it.profile.restTimerSound },
+        write = { cfg, v -> cfg.copy(profile = cfg.profile.copy(restTimerSound = v)) },
+    ),
     PROFILE_DEVELOPER_SETTINGS(
         storageKey = "screens.profile.developerSettings",
         section = FeatureFlagSection.PROFILE,
@@ -740,6 +751,7 @@ data class ProfileFeatureVisibility(
     val aiSettings: Boolean,
     val programSettings: Boolean,
     val smartPickerTarget: Boolean,
+    val restTimerSound: Boolean,
     val developerSettings: Boolean,
     val dataControls: Boolean,
 )
@@ -800,6 +812,7 @@ internal fun resolveProfileFeatureVisibility(features: AppFeatureConfig): Profil
         aiSettings = features.aiEnabled && features.profile.aiSettings,
         programSettings = features.global.workoutPrograms && features.profile.programSettings,
         smartPickerTarget = features.profile.smartPickerTarget,
+        restTimerSound = features.profile.restTimerSound,
         developerSettings = features.profile.developerSettings,
         dataControls = features.profile.dataControls,
     )
