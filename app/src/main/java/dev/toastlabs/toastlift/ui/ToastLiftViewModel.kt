@@ -1309,6 +1309,38 @@ internal fun reorderActiveSessionSets(
     }
 }
 
+internal fun toggleSessionSetCompleteInActiveSession(
+    session: ActiveSession,
+    exerciseIndex: Int,
+    setIndex: Int,
+    at: Instant = Instant.now(),
+): ActiveSession {
+    val exercise = session.exercises.getOrNull(exerciseIndex) ?: return session
+    val targetSet = exercise.sets.getOrNull(setIndex) ?: return session
+    val willCompleteSet = !targetSet.completed
+    val baseSession = if (willCompleteSet) session.resume(at) else session
+    val updatedExercises = baseSession.exercises.toMutableList()
+    val updatedSets = updatedExercises[exerciseIndex].sets.toMutableList()
+    updatedSets[setIndex] = targetSet.copy(
+        completed = willCompleteSet,
+        setRir = null,
+        completedAtUtc = if (willCompleteSet) at.toString() else null,
+    )
+    val prioritizedSetId = updatedSets[setIndex].id.takeIf { updatedSets[setIndex].completed }
+    val reorderedSets = reorderActiveSessionSets(
+        sets = updatedSets,
+        prioritizedCompletedSetId = prioritizedSetId,
+    )
+    updatedExercises[exerciseIndex] = updatedExercises[exerciseIndex].withLoggedSets(reorderedSets)
+    updatedExercises[exerciseIndex] = reconcileSessionExerciseCompletionState(
+        exercises = baseSession.exercises,
+        exerciseIndex = exerciseIndex,
+        updatedExercise = updatedExercises[exerciseIndex],
+        promoteForLoggedSet = prioritizedSetId != null,
+    )
+    return baseSession.copy(exercises = updatedExercises)
+}
+
 internal fun logNextSessionSetInActiveSession(
     session: ActiveSession,
     exerciseIndex: Int,
@@ -5072,30 +5104,16 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
 
     fun toggleSessionSetComplete(exerciseIndex: Int, setIndex: Int) {
         val session = uiState.activeSession ?: return
-        val updatedExercises = session.exercises.toMutableList()
-        val exercise = updatedExercises[exerciseIndex]
-        val updatedSets = exercise.sets.toMutableList()
-        val targetSet = updatedSets[setIndex]
+        val exercise = session.exercises.getOrNull(exerciseIndex) ?: return
+        val targetSet = exercise.sets.getOrNull(setIndex) ?: return
         val completedSetId = targetSet.id
         val willCompleteSet = !targetSet.completed
-        updatedSets[setIndex] = targetSet.copy(
-            completed = willCompleteSet,
-            setRir = null,
-            completedAtUtc = if (willCompleteSet) Instant.now().toString() else null,
-        )
-        val prioritizedSetId = updatedSets[setIndex].id.takeIf { updatedSets[setIndex].completed }
-        val reorderedSets = reorderActiveSessionSets(
-            sets = updatedSets,
-            prioritizedCompletedSetId = prioritizedSetId,
-        )
-        updatedExercises[exerciseIndex] = exercise.withLoggedSets(reorderedSets)
-        updatedExercises[exerciseIndex] = reconcileSessionExerciseCompletionState(
-            exercises = session.exercises,
+        val updatedSession = toggleSessionSetCompleteInActiveSession(
+            session = session,
             exerciseIndex = exerciseIndex,
-            updatedExercise = updatedExercises[exerciseIndex],
-            promoteForLoggedSet = prioritizedSetId != null,
+            setIndex = setIndex,
+            at = Instant.now(),
         )
-        val updatedSession = session.copy(exercises = updatedExercises)
         uiState = uiState.copy(activeSession = updatedSession)
         persistActiveSessionState(session = updatedSession)
         if (willCompleteSet) {
