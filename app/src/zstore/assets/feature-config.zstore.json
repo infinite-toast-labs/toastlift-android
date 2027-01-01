@@ -61,6 +61,7 @@
       "aiSettings": false,
       "programSettings": false,
       "smartPickerTarget": false,
+      "restTimerSound": true,
       "developerSettings": false,
       "dataControls": true
     }

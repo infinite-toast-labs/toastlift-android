@@ -2870,6 +2870,7 @@ class ToastLiftViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun setDevRestTimerSoundDisabled(disabled: Boolean) {
+        if (!featureConfig.profile.restTimerSound) return
         val profile = uiState.profile ?: return
         uiState = uiState.copy(
             profile = profile.copy(devRestTimerSoundDisabled = disabled),

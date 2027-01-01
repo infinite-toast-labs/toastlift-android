@@ -10942,7 +10942,7 @@ private fun HistoryEntryCard(
 }
 
 @Composable
-private fun ProfileScreen(
+internal fun ProfileScreen(
     state: AppUiState,
     viewModel: ToastLiftViewModel,
     features: AppFeatureConfig,
@@ -10989,7 +10989,7 @@ private fun ProfileScreen(
         onSetDevFruitExerciseIconsEnabled = viewModel::setDevFruitExerciseIconsEnabled,
         onSetDevExerciseDetailPersonalNoteVisible = viewModel::setDevExerciseDetailPersonalNoteVisible,
         onSetDevExerciseDetailLearnedPreferenceVisible = viewModel::setDevExerciseDetailLearnedPreferenceVisible,
-        onSetDevRestTimerSoundDisabled = viewModel::setDevRestTimerSoundDisabled,
+        onSetRestTimerSoundEnabled = { enabled -> viewModel.setDevRestTimerSoundDisabled(!enabled) },
         onSetDevSessionSetSwipeCompleteEnabled = viewModel::setDevSessionSetSwipeCompleteEnabled,
         onSetDevInSessionBountiesEnabled = viewModel::setDevInSessionBountiesEnabled,
         onSetCustomExerciseAiModelId = viewModel::setCustomExerciseAiModelId.takeIf {
@@ -11015,6 +11015,7 @@ private fun ProfileScreen(
         showAppearanceSettings = true,
         showProgramSettings = resolveProfileFeatureVisibility(features).programSettings,
         showSmartPickerTarget = resolveProfileFeatureVisibility(features).smartPickerTarget,
+        showRestTimerSound = resolveProfileFeatureVisibility(features).restTimerSound,
         showDeveloperSettings = resolveProfileFeatureVisibility(features).developerSettings,
         debugSurfaceOverride = debugSurfaceOverride,
     )
@@ -11135,7 +11136,7 @@ private fun ProfileEditor(
     onSetDevFruitExerciseIconsEnabled: ((Boolean) -> Unit)? = null,
     onSetDevExerciseDetailPersonalNoteVisible: ((Boolean) -> Unit)? = null,
     onSetDevExerciseDetailLearnedPreferenceVisible: ((Boolean) -> Unit)? = null,
-    onSetDevRestTimerSoundDisabled: ((Boolean) -> Unit)? = null,
+    onSetRestTimerSoundEnabled: ((Boolean) -> Unit)? = null,
     onSetDevSessionSetSwipeCompleteEnabled: ((Boolean) -> Unit)? = null,
     onSetDevInSessionBountiesEnabled: ((Boolean) -> Unit)? = null,
     onSetCustomExerciseAiModelId: ((String) -> Unit)? = null,
@@ -11151,6 +11152,7 @@ private fun ProfileEditor(
     showAppearanceSettings: Boolean = false,
     showProgramSettings: Boolean = true,
     showSmartPickerTarget: Boolean = true,
+    showRestTimerSound: Boolean = false,
     showDeveloperSettings: Boolean = true,
     debugSurfaceOverride: String? = null,
 ) {
@@ -11358,6 +11360,23 @@ private fun ProfileEditor(
             )
         }
 
+        if (showRestTimerSound && profile != null && onSetRestTimerSoundEnabled != null && onOpenRestTimerSoundSettings != null) {
+            CompactSectionCard(title = "Rest timer", subtitle = "") {
+                SettingsSwitchRow(
+                    label = "Play sound after rest",
+                    supportingText = "The countdown stays visible even when sound is off.",
+                    checked = !profile.devRestTimerSoundDisabled,
+                    onCheckedChange = onSetRestTimerSoundEnabled,
+                )
+                OutlinedButton(
+                    onClick = onOpenRestTimerSoundSettings,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Choose sound in Android settings")
+                }
+            }
+        }
+
         if (showAppearanceSettings) {
             CompactSectionCard(
                 title = "Appearance",
@@ -11394,13 +11413,11 @@ private fun ProfileEditor(
                     onSetDevFruitExerciseIconsEnabled != null ||
                     onSetDevExerciseDetailPersonalNoteVisible != null ||
                     onSetDevExerciseDetailLearnedPreferenceVisible != null ||
-                    onSetDevRestTimerSoundDisabled != null ||
                     onSetDevSessionSetSwipeCompleteEnabled != null ||
                     onSetDevInSessionBountiesEnabled != null ||
                     onSetCustomExerciseAiModelId != null ||
                     onSetTrainingFreshnessThresholdDays != null ||
-                    onSetTrainingFreshnessMinimumBucketExercises != null ||
-                    onOpenRestTimerSoundSettings != null
+                    onSetTrainingFreshnessMinimumBucketExercises != null
             )
         ) {
             CompactSectionCard(
@@ -11465,14 +11482,6 @@ private fun ProfileEditor(
                         onCheckedChange = onToggle,
                     )
                 }
-                onSetDevRestTimerSoundDisabled?.let { onToggle ->
-                    SettingsSwitchRow(
-                        label = "Disable rest timer sound",
-                        supportingText = "Keeps automatic rest timers visible but suppresses the completion beeps entirely.",
-                        checked = profile.devRestTimerSoundDisabled,
-                        onCheckedChange = onToggle,
-                    )
-                }
                 onSetDevSessionSetSwipeCompleteEnabled?.let { onToggle ->
                     SettingsSwitchRow(
                         label = "Swipe right to complete sets",
@@ -11513,14 +11522,6 @@ private fun ProfileEditor(
                         "Upper/lower freshness only refreshes after this many distinct completed exercises. Individual muscle freshness still uses logged stimulus.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                onOpenRestTimerSoundSettings?.let { openSettings ->
-                    CompactRow(
-                        title = "Rest timer sound",
-                        subtitle = "Change the default completion sound in Android notification settings.",
-                        actionLabel = "Open",
-                        onAction = openSettings,
                     )
                 }
             }
